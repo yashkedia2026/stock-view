@@ -1,5 +1,6 @@
 import { parseDerivative } from "./contracts";
 import { cached, invalidateToken } from "./cache";
+import { XtsError, xtsResult } from "./xts-response";
 import {
   aggregate,
   day,
@@ -35,16 +36,14 @@ async function call(path: string, params: object, token?: string) {
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(18000),
+  }).catch((error) => {
+    throw new XtsError(
+      path,
+      0,
+      error?.name === "TimeoutError" ? "timeout" : "network",
+    );
   });
-  const data = await response.json();
-  if (
-    response.status === 401 ||
-    /invalid token|token.*expired/i.test(data.description ?? "")
-  )
-    return null;
-  if (!response.ok || data.type === "error" || data.result == null)
-    throw Error("Eureka rejected the request");
-  return data.result;
+  return xtsResult(response, path);
 }
 async function session(): Promise<string> {
   return cached(
