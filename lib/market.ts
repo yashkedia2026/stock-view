@@ -18,6 +18,7 @@ export type Instrument = {
   name: string;
   segment: Segment;
   kind: Kind;
+  isin?: string;
   expiry?: string;
   strike?: number;
   instrumentType?: 1 | 2;

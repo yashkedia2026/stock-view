@@ -1,0 +1,30 @@
+# Refresh prices in Windows Excel
+
+StockView-Refresh.xlsx is a blank matcher with a Feed worksheet and setup instructions. The Power Query code is plain text on Setup and in StockView.pq. Install it once in Excel after enabling the server. StockView-Matcher.xlsx is the original offline template for manual imports.
+
+## 1. Enable a pilot on the server
+
+The new route is disabled by default. Before enabling it, check that Eureka permits this office use, confirm the allowed request rate and follow office policy on workbook transfers and web connections. Keep the completed workbook on the office computer.
+
+1. Deploy this version of StockView to the approved HTTPS host. Keep the existing server-only XTS and Supabase settings. Rotate any previously exposed XTS credentials before going live.
+2. Set STOCK_VIEW_EXCEL_SYMBOLS to RELIANCE,TCS,INFY for a small pilot. Set STOCK_VIEW_EXCEL_PASSWORD to a separate randomly generated password of at least 32 characters, such as the output of openssl rand -hex 32. Keep it out of Git, the query, URLs and the workbook. Use a secure channel to provision it to the authorized operator. Redeploy after changing environment variables.
+3. Use only the intended HTTPS host. The supplied query targets https://stock-view-blue.vercel.app/api/excel. Adjust Endpoint before connecting if the deployment address is different. The dedicated Basic login only grants access to this configured price feed. Remove the password setting and redeploy to disable it.
+4. Test the pilot by checking the returned ISINs, prices and IST timestamps against the broker terminal. A 404 can mean the route is disabled or absent. A 401 means Excel needs its dedicated credentials. A 503 means the feed could not fetch prices. Inspect the configuration, broker availability and rate limit before retrying.
+
+## 2. Set up Excel once
+
+1. On the office laptop open a copy of StockView-Refresh.xlsx. If migrating from the manual template, copy the original ID and company name as values into Match!A5:B1306 and any existing approvals into Verified!A5:C1306. Keep the formula columns intact.
+2. In Excel for Windows choose Data → Get Data → From Other Sources → Blank Query → Advanced Editor. Replace the editor contents with StockView.pq and choose Done.
+3. When prompted choose Basic for the exact /api/excel address. Use username stockview and the separate Excel password. Leave the broker key and Supabase credentials on the server. Avoid applying these credentials to the entire domain.
+4. Select Home → Close & Load To → Table → Existing worksheet. Load at Feed!$A$1. Keep the three columns in order, with headers in row 1. They contain ISIN, last price and quote time in IST. Keep Feed reserved for this query. Save the workbook.
+5. Select Data → Refresh All. Wait for Queries & Connections to finish. Check the prices in Match column D and the individual quote times in column I. Check the Review filter before relying on a result. A failed refresh can leave the previous table visible. A successful refresh can also contain old quotes for illiquid securities or closed markets.
+
+## 3. Expand only after testing
+
+The query sends page cursors only. There is no reference to any Excel cell, workbook, company name or watchlist. The server selects the entire configured feed. Every authorized Excel client can read the whole selected feed. To avoid sharing an office list, use an approved independent universe on the server. ALL_EQ selects all eligible NSECM EQ instruments from the broker master up to 5,000 rows. BSE and non-EQ series are excluded. Instruments without a unique usable ISIN or quote are skipped. No missing price is replaced with zero.
+
+There are up to 50 securities per page. Each group of up to 10 has a 1.1 second pause. A cold run covering 1,302 eligible instruments takes at least 144 seconds plus network time. A broader feed takes longer. The server reuses each page for 60 seconds. This is per-request pacing, not an account-wide rate limiter. Other clients and the website can add traffic. Do not enable broad coverage until usage rights and capacity are established. Do not assume a simultaneous snapshot across all pages.
+
+The server reads the equity master ISIN from the documented sixteenth field. Check the actual Eureka response and IST convention during the pilot. The workbook directory is a static NSE listing snapshot. Verify listings and manually approved ISINs when the list changes.
+
+[Microsoft Power Query setup](https://support.microsoft.com/en-us/excel/create-load-or-edit-a-query-in-excel-power-query) · [Excel refresh options](https://support.microsoft.com/en-us/excel/refresh-an-external-data-connection-in-excel) · [XTS master format](https://developers.symphonyfintech.in/doc/interactive/marketdata-api-v3.html)

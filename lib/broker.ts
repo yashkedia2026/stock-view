@@ -118,7 +118,8 @@ export function instruments(segment: Segment): Promise<Instrument[]> {
                   : word[0] + word.slice(1).toLowerCase(),
               )
               .join(" ");
-            list.push({ key, symbol, segment, kind: "EQ", name });
+            const isin = fields[15]?.trim();
+            list.push({ key, symbol, segment, kind: "EQ", name, isin });
           }
           continue;
         }

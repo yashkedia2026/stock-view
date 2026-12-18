@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  excelAuthorized,
+  excelDirectory,
+  excelPage,
+  excelRows,
+} from "../lib/excel.ts";
+
+const item = (i) => ({
+  key: "NSECM-" + i,
+  kind: "EQ",
+  symbol: "STOCK" + i,
+  isin: "INE" + String(i).padStart(9, "0"),
+  segment: "NSECM",
+});
+const auth = (pass) =>
+  "Basic " + Buffer.from("stockview:" + pass).toString("base64");
+
+test("Excel authentication fails closed", () => {
+  const pw = "a".repeat(32);
+  assert.equal(excelAuthorized(null, pw), false);
+  assert.equal(excelAuthorized(auth(""), ""), false);
+  assert.equal(excelAuthorized(auth("x".repeat(32)), pw), false);
+  assert.equal(excelAuthorized(auth(pw), pw), true);
+});
+
+test("only unambiguous, enabled NSE equities with valid identifiers are returned", () => {
+  const input = [
+    item(1),
+    item(2),
+    { ...item(3), isin: item(2).isin },
+    item(4),
+    { ...item(4), isin: item(5).isin },
+    { ...item(6), isin: "" },
+    { ...item(7), kind: "INDEX" },
+    { ...item(8), segment: "NSEFO" },
+    item(9),
+  ];
+  assert.deepEqual(
+    excelDirectory(input, "ALL_EQ").unique.map((i) => i.key),
+    ["NSECM-1", "NSECM-9"],
+  );
+  assert.deepEqual(
+    excelDirectory(input, "STOCK9").unique.map((i) => i.key),
+    ["NSECM-9"],
+  );
+  assert.throws(() => excelDirectory(input, ""));
+});
+
+test("a 1,302-security export uses 27 ordered pages and 131 paced broker batches", async () => {
+  const list = Array.from({ length: 1302 }, (_, i) => item(i + 1));
+  const dir = excelDirectory(list, "ALL_EQ");
+  let cursor = "",
+    pages = 0,
+    calls = 0,
+    pauses = 0;
+  const seen = [];
+  do {
+    const page = excelPage(dir, cursor);
+    pages++;
+    assert.ok(page.securities.length <= 50);
+    const rows = await excelRows(
+      page.securities,
+      async (keys) => {
+        assert.ok(keys.length <= 10);
+        calls++;
+        return Object.fromEntries(
+          keys
+            .reverse()
+            .map((key) => [
+              key,
+              { price: Number(key.split("-")[1]), updated: 1797595200 },
+            ]),
+        );
+      },
+      async () => {
+        pauses++;
+      },
+    );
+    for (const row of rows) {
+      assert.equal(row.isin, item(row.price).isin);
+      assert.equal(row.asOf, "2026-12-18T12:00:00");
+      seen.push(row.isin);
+    }
+    cursor = page.next;
+  } while (cursor);
+  assert.deepEqual(
+    seen,
+    list.map((x) => x.isin),
+  );
+  assert.deepEqual([pages, calls, pauses], [27, 131, 131]);
+  const first = excelPage(dir, "");
+  assert.equal(
+    excelPage(excelDirectory(list.slice(1), "ALL_EQ"), first.next),
+    null,
+  );
+  for (const s of ["NaN", "1", "50.1", "-50", "1350"])
+    assert.equal(excelPage(dir, dir.version + "." + s), null);
+});
+
+test("bad quotes cannot become prices and upstream errors stop the refresh", async () => {
+  const rows = await excelRows(
+    [1, 2, 3, 4].map(item),
+    async () => ({
+      "NSECM-1": { price: 0, updated: 1797595200 },
+      "NSECM-2": { price: NaN, updated: 1797595200 },
+      "NSECM-3": { price: 100, updated: 0 },
+    }),
+    async () => {},
+  );
+  assert.deepEqual(rows, []);
+  await assert.rejects(
+    excelRows(
+      [item(1)],
+      async () => {
+        throw Error("outage");
+      },
+      async () => {},
+    ),
+  );
+});
