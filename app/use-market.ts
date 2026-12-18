@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
+import { restoreFutures } from "../lib/contracts";
 import { supabase, market } from "../lib/account";
 import {
   expired,
@@ -42,7 +43,16 @@ export function useWorkspace(user: User | null) {
           state = JSON.parse(localStorage.getItem(storageKey) || "null");
         } catch {}
       }
-      if (!state) {
+      if (stopped) return;
+      if (state) {
+        const today = new Date(nowIST() * 1000).toISOString().slice(0, 10);
+        state = await restoreFutures(state, today, (segment, symbols) =>
+          market<Instrument[]>("futures", {
+            segment,
+            symbols: symbols.join(","),
+          }),
+        );
+      } else {
         const list = await market<Instrument[]>("initial");
         if (!list.length) throw Error("No instruments available.");
         state = { list, active: list[0], interval: "1D", range: "6M" };
@@ -102,7 +112,7 @@ export function usePrices(state: Workspace) {
   const ids = [
     ...new Set(
       [active, ...list]
-        .filter((item) => !expired(item))
+        .filter((item) => !item.unavailable && !expired(item))
         .map((item) => item.key),
     ),
   ]
@@ -182,7 +192,8 @@ export function usePrices(state: Workspace) {
       document.removeEventListener("visibilitychange", resume);
     };
   }, [ids]);
-  const q = expired(active) ? undefined : quotes[active.key];
+  const q =
+    active.unavailable || expired(active) ? undefined : quotes[active.key];
   const stale = Boolean(open && q && Math.abs(nowIST() - q.updated) > 90);
   const freshQuote = open && !stale ? q : undefined;
   // History and quotes arrive independently. Merge whichever arrives second.
@@ -206,7 +217,7 @@ export function usePrices(state: Workspace) {
     });
   }, [freshQuote, id, interval, active.segment]);
   useEffect(() => {
-    if (expired(active)) {
+    if (active.unavailable || expired(active)) {
       setChart({ id, bars: [], error: false });
       return;
     }

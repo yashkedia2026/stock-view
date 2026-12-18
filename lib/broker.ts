@@ -1,3 +1,4 @@
+import { parseDerivative } from "./contracts";
 import { cached, invalidateToken } from "./cache";
 import {
   aggregate,
@@ -121,35 +122,8 @@ export function instruments(segment: Segment): Promise<Instrument[]> {
           }
           continue;
         }
-        if (!/^(FUT|OPT)/.test(series)) continue;
-        const position = fields.findIndex(
-          (v, i) => i >= 14 && /^20\d\d-\d\d-\d\d/.test(v),
-        );
-        if (position < 0) continue;
-        const expiry = fields[position].slice(0, 10);
-        if (expiry < today) continue;
-        if (
-          series.startsWith("OPT") &&
-          !["3", "4", "CE", "PE", "PUT", "CALL"].includes(fields[position + 2])
-        )
-          continue;
-        const kind = series.startsWith("FUT")
-          ? "FUT"
-          : ["3", "CE", "CALL"].includes(fields[position + 2])
-            ? "CE"
-            : "PE";
-        const strike =
-          kind === "FUT" ? undefined : Number(fields[position + 1]);
-        if (strike !== undefined && !Number.isFinite(strike)) continue;
-        list.push({
-          key,
-          symbol,
-          segment,
-          name: fields[4],
-          expiry,
-          kind,
-          strike,
-        });
+        const contract = parseDerivative(fields, segment, today);
+        if (contract) list.push(contract);
       }
       return list;
     },

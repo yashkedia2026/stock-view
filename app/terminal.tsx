@@ -51,7 +51,7 @@ function FeedStatus({
   poll,
   ended,
 }: Pick<ReturnType<typeof usePrices>, "open" | "delayed" | "poll"> & {
-  ended: boolean;
+  ended: "Expired" | "Unavailable" | undefined;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -63,15 +63,15 @@ function FeedStatus({
   }, [open, ended, poll.nextAt]);
   const seconds = Math.max(0, Math.ceil((poll.nextAt - now) / 1000));
   const late = delayed || (poll.pending && !seconds);
-  const status = ended
-    ? "Expired"
-    : late
+  const status =
+    ended ??
+    (late
       ? "Updates delayed"
       : !open
         ? "Market closed"
         : poll.pending || !seconds
           ? "Refreshing…"
-          : "Next in " + seconds + "s";
+          : "Next in " + seconds + "s");
   const tone = late
     ? "warning"
     : open && !ended && !poll.pending && seconds
@@ -273,7 +273,16 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           <kbd>⌘ K</kbd>
         </button>
         <div className="spacer" />
-        <FeedStatus {...{ open, delayed, poll }} ended={expired(active)} />
+        <FeedStatus
+          {...{ open, delayed, poll }}
+          ended={
+            expired(active)
+              ? "Expired"
+              : active.unavailable
+                ? "Unavailable"
+                : undefined
+          }
+        />
         <button
           className="icon"
           aria-label="Switch theme"
@@ -435,12 +444,14 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               <CandlestickChart />
               {!bars
                 ? "Loading candles…"
-                : delayed
-                  ? "Chart unavailable"
-                  : expired(active)
-                    ? "Contract expired"
-                    : "No candles for this session"}
-              {bars && (
+                : active.unavailable
+                  ? "Contract unavailable. Search for another contract."
+                  : delayed
+                    ? "Chart unavailable"
+                    : expired(active)
+                      ? "Contract expired"
+                      : "No candles for this session"}
+              {bars && !active.unavailable && (
                 <button
                   className="link"
                   onClick={() => setIntervalChoice("1D")}
@@ -546,7 +557,10 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               </button>
             )}
             {ordered.map((item, i) => {
-              const q = expired(item) ? undefined : quotes[item.key];
+              const q =
+                item.unavailable || expired(item)
+                  ? undefined
+                  : quotes[item.key];
               return (
                 <div
                   key={item.key}
@@ -573,7 +587,9 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                         <small>
                           {expired(item)
                             ? "Expired · " + description(item)
-                            : description(item)}
+                            : item.unavailable
+                              ? "Unavailable · " + description(item)
+                              : description(item)}
                         </small>
                       </span>
                     </span>

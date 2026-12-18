@@ -44,6 +44,22 @@ export async function GET(req: NextRequest) {
           .filter(Boolean),
       );
     }
+    if (action === "futures") {
+      const segment = query.get("segment");
+      const symbols = new Set(query.get("symbols")?.split(",").filter(Boolean));
+      if (
+        (segment !== "NSEFO" && segment !== "MCXFO") ||
+        !symbols.size ||
+        symbols.size > 50
+      )
+        return reply({ error: "Invalid futures request" }, 400);
+      const contracts = await instruments(segment);
+      return reply(
+        contracts.filter(
+          (item) => item.kind === "FUT" && symbols.has(item.symbol),
+        ),
+      );
+    }
     if (action === "search") {
       const filter = query.get("filter") || "All";
       const defaultQuery =

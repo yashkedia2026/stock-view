@@ -20,6 +20,8 @@ export type Instrument = {
   kind: Kind;
   expiry?: string;
   strike?: number;
+  instrumentType?: 1 | 2;
+  unavailable?: boolean;
 };
 export type Quote = {
   price: number;
