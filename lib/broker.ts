@@ -1,0 +1,312 @@
+import { cached, invalidateToken } from "./cache";
+import {
+  aggregate,
+  day,
+  intervals,
+  nowIST,
+  periodStart,
+  startDay,
+  type Instrument,
+  type Interval,
+  type Quote,
+  type Segment,
+  type Bar,
+} from "./market";
+
+const codes = { NSECM: 1, NSEFO: 2, MCXFO: 51 };
+const base = "https://algo.eurekasecurities.net/apimarketdata";
+export const configured = Boolean(
+  process.env.XTS_APP_KEY && process.env.XTS_SECRET_KEY,
+);
+type Params = Record<string, string | number>;
+async function call(path: string, params: object, token?: string) {
+  const get = path === "instruments/ohlc";
+  const query = get
+    ? "?" + new URLSearchParams(params as Record<string, string>)
+    : "";
+  const response = await fetch(base + "/" + path + query, {
+    method: get ? "GET" : "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { authorization: token } : {}),
+    },
+    body: get ? undefined : JSON.stringify(params),
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(18000),
+  });
+  const data = await response.json();
+  if (
+    response.status === 401 ||
+    /invalid token|token.*expired/i.test(data.description ?? "")
+  )
+    return null;
+  if (!response.ok || data.type === "error" || data.result == null)
+    throw Error("Eureka rejected the request");
+  return data.result;
+}
+async function session(): Promise<string> {
+  return cached(
+    "xts-session",
+    23 * 3600,
+    async () => {
+      const result = await call("auth/login", {
+        appKey: process.env.XTS_APP_KEY,
+        secretKey: process.env.XTS_SECRET_KEY,
+        source: "WEBAPI",
+      });
+      if (!result?.token) throw Error("Eureka login failed");
+      return String(result.token);
+    },
+    true,
+  );
+}
+async function broker(path: string, params: object) {
+  for (let i = 0; i < 2; i++) {
+    const token = await session();
+    const result = await call(path, params, token);
+    if (result !== null) return result;
+    await invalidateToken(token);
+  }
+  throw Error("Session expired");
+}
+
+export function instruments(segment: Segment): Promise<Instrument[]> {
+  return cached(
+    "instruments-" + segment + "-" + startDay(nowIST()),
+    day,
+    async () => {
+      const master: string = await broker("instruments/master", {
+        exchangeSegmentList: [segment],
+      });
+      const list: Instrument[] =
+        segment === "NSECM"
+          ? [
+              {
+                key: "NSECM-26000",
+                symbol: "NIFTY",
+                name: "Nifty 50",
+                kind: "INDEX",
+                segment,
+              },
+              {
+                key: "NSECM-26001",
+                symbol: "BANKNIFTY",
+                name: "Nifty Bank",
+                kind: "INDEX",
+                segment,
+              },
+            ]
+          : [];
+      const today = new Date(nowIST() * 1000).toISOString().slice(0, 10);
+      for (const line of master.split("\n")) {
+        const fields = line.split("|");
+        const [market, id, , symbol] = fields;
+        const series = fields[5] ?? "";
+        if (market !== segment || !/^\d+$/.test(id) || !symbol) continue;
+        const key = segment + "-" + id;
+        if (segment === "NSECM") {
+          if (series === "EQ") {
+            const name = (fields[18] || fields[14] || symbol)
+              .trim()
+              .replace(/-EQ$/, "")
+              .split(" ")
+              .map((word) =>
+                word === symbol || word.length <= 2
+                  ? word
+                  : word[0] + word.slice(1).toLowerCase(),
+              )
+              .join(" ");
+            list.push({ key, symbol, segment, kind: "EQ", name });
+          }
+          continue;
+        }
+        if (!/^(FUT|OPT)/.test(series)) continue;
+        const position = fields.findIndex(
+          (v, i) => i >= 14 && /^20\d\d-\d\d-\d\d/.test(v),
+        );
+        if (position < 0) continue;
+        const expiry = fields[position].slice(0, 10);
+        if (expiry < today) continue;
+        if (
+          series.startsWith("OPT") &&
+          !["3", "4", "CE", "PE", "PUT", "CALL"].includes(fields[position + 2])
+        )
+          continue;
+        const kind = series.startsWith("FUT")
+          ? "FUT"
+          : ["3", "CE", "CALL"].includes(fields[position + 2])
+            ? "CE"
+            : "PE";
+        const strike =
+          kind === "FUT" ? undefined : Number(fields[position + 1]);
+        if (strike !== undefined && !Number.isFinite(strike)) continue;
+        list.push({
+          key,
+          symbol,
+          segment,
+          name: fields[4],
+          expiry,
+          kind,
+          strike,
+        });
+      }
+      return list;
+    },
+  );
+}
+export async function search(query: string, filter: string) {
+  const segments: Segment[] =
+    filter === "EQ" || filter === "INDEX"
+      ? ["NSECM"]
+      : filter === "MCX"
+        ? ["MCXFO"]
+        : filter === "All"
+          ? ["NSECM", "NSEFO", "MCXFO"]
+          : ["NSEFO", "MCXFO"];
+  const words = query.toUpperCase().split(/\s+/);
+  const sources = await Promise.allSettled(segments.map(instruments));
+  if (sources.every((s) => s.status === "rejected"))
+    throw Error("Search unavailable");
+  const matches = sources
+    .flatMap((s) => (s.status === "fulfilled" ? s.value : []))
+    .filter((i) => {
+      if (["EQ", "INDEX", "FUT"].includes(filter) && i.kind !== filter)
+        return false;
+      if (filter === "OPT" && i.kind !== "CE" && i.kind !== "PE") return false;
+      const haystack = [i.symbol, i.name, i.expiry, i.kind, i.strike]
+        .join(" ")
+        .toUpperCase();
+      return words.every((word) => haystack.includes(word));
+    });
+  const rank = (i: Instrument) =>
+    (i.symbol === words[0] ? 0 : i.symbol.startsWith(words[0]) ? 4 : 8) +
+    (i.kind === "EQ" || i.kind === "INDEX" ? 0 : i.kind === "FUT" ? 1 : 2);
+  return matches
+    .sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        (a.expiry ?? "").localeCompare(b.expiry ?? "") ||
+        a.symbol.localeCompare(b.symbol),
+    )
+    .slice(0, 80);
+}
+function tradingKey(key: string) {
+  const [segment, id] = key.split("-");
+  return {
+    exchangeSegment: codes[segment as Segment],
+    exchangeInstrumentID: Number(id),
+  };
+}
+export async function quotes(keys: string[]) {
+  const ids = [...new Set(keys)].sort();
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(ids.join(",")),
+  );
+  return cached(
+    "quotes-" + Buffer.from(digest).toString("hex"),
+    5,
+    async () => {
+      const out: Record<string, Quote> = {};
+      for (let offset = 0; offset < ids.length; offset += 10) {
+        const batch = ids.slice(offset, offset + 10);
+        const result = await broker("instruments/quotes", {
+          instruments: batch.map(tradingKey),
+          xtsMessageCode: 1501,
+          publishFormat: "JSON",
+        });
+        for (const row of result.listQuotes) {
+          const raw = typeof row === "string" ? JSON.parse(row) : row;
+          const q = raw.Touchline || raw;
+          const key = batch.find((k) => {
+            const item = tradingKey(k);
+            return (
+              item.exchangeInstrumentID === Number(raw.ExchangeInstrumentID) &&
+              item.exchangeSegment === Number(raw.ExchangeSegment)
+            );
+          });
+          if (!key || !(Number(q.LastTradedPrice) > 0)) continue;
+          const timestamp = Number(q.LastUpdateTime);
+          const updated =
+            timestamp < 1600000000 ? timestamp + 315532800 : timestamp;
+          out[key] = {
+            price: +q.LastTradedPrice,
+            change: +q.PercentChange,
+            previous: +q.Close,
+            open: +q.Open,
+            high: +q.High,
+            low: +q.Low,
+            volume: +q.TotalTradedQuantity,
+            updated: Number.isFinite(timestamp) && timestamp > 0 ? updated : 0,
+          };
+        }
+      }
+      if (!Object.keys(out).length) throw Error("No prices");
+      return out;
+    },
+    true,
+  );
+}
+function stamp(t: number) {
+  const d = new Date(t * 1000);
+  return (
+    d.toLocaleString("en-US", { month: "short", timeZone: "UTC" }) +
+    " " +
+    d.toISOString().slice(8, 10) +
+    " " +
+    d.getUTCFullYear() +
+    " " +
+    d.toISOString().slice(11, 19).replaceAll(":", "")
+  );
+}
+async function history(
+  key: string,
+  step: number | string,
+  start: number,
+  finish: number,
+) {
+  const params: Params = {
+    ...tradingKey(key),
+    compressionValue: step,
+    startTime: stamp(start),
+    endTime: stamp(finish),
+  };
+  const result = await broker("instruments/ohlc", params);
+  const raw: string = result.dataReponse || result.dataResponse || "";
+  const bars = new Map<number, Bar>();
+  for (const row of raw.split(",")) {
+    const [ts, open, high, low, close, volume] = row.split("|").map(Number);
+    if (!ts || !(low > 0) || !Number.isFinite(close) || !(high >= low))
+      continue;
+    let time = ts;
+    if (typeof step === "number") {
+      const origin = startDay(ts) + (key.startsWith("MCX") ? 32400 : 33300);
+      time = origin + Math.floor((ts - origin) / step) * step;
+    }
+    bars.set(time, { time, open, high, low, close, volume: volume || 0 });
+  }
+  return [...bars.values()].sort((a, b) => a.time - b.time);
+}
+export async function candles(key: string, interval: Interval) {
+  const step = intervals[interval];
+  const today = startDay(nowIST());
+  const intraday = typeof step === "number";
+  if (intraday) {
+    return cached(key + interval + today, 8, () =>
+      history(key, step, today, today + day - 1),
+    );
+  }
+  const daily = await cached(key + "daily" + today, 900, () =>
+    history(key, "D", today - 3652 * day, today + day - 1),
+  );
+  const last = daily.at(-1);
+  let combined = daily;
+  if (!last || startDay(last.time) < today) {
+    const current = await cached(key + "current" + today, 9, () =>
+      history(key, 60, today, today + day - 1),
+    ).catch(() => []);
+    combined = daily.concat(current.filter((b) => startDay(b.time) === today));
+  }
+  return aggregate(combined, (t) => periodStart(t, interval));
+}
