@@ -41,6 +41,13 @@ import {
 } from "../lib/market";
 import { Account, Finder, Mark } from "./ui";
 import Chart from "./chart";
+import { WatchControls } from "./watch-controls";
+import {
+  initialView,
+  sectorFor,
+  visibleRows,
+  type WatchView,
+} from "../lib/watchlist";
 import { usePrices, useWorkspace } from "./use-market";
 
 type Controller = ReturnType<typeof useWorkspace>;
@@ -170,7 +177,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const [reset, setReset] = useState(0);
   const [notice, setNotice] = useState("");
   const [drag, setDrag] = useState<number>();
-  const [sort, setSort] = useState(0);
+  const [view, setView] = useState(initialView);
+  const watch = useRef<HTMLDivElement>(null);
+  function changeView(next: WatchView) {
+    setView(next);
+    watch.current?.scrollTo(0, 0);
+  }
   const inList = list.some((i) => i.key === active.key);
   const rising = (quote?.change ?? 0) >= 0;
   const changeColor = rising ? "rise" : "fall";
@@ -182,12 +194,16 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         timeZone: "UTC",
       })
     : "";
-  const ordered = sort
-    ? [...list].sort(
-        (a, b) =>
-          sort * ((quotes[b.key]?.change || 0) - (quotes[a.key]?.change || 0)),
-      )
-    : list;
+  const rows = list.map((item) => ({
+    item,
+    label: description(item),
+    sector: sectorFor(item),
+    quote: item.unavailable || expired(item) ? undefined : quotes[item.key],
+  }));
+  // Edit mode always uses the full saved order so drag indices match the workspace.
+  const ordered = edit ? rows : visibleRows(rows, view);
+  const sectors = [...new Set(rows.map((row) => row.sector))].sort();
+  if (view.sector && !sectors.includes(view.sector)) sectors.push(view.sector);
   function update(patch: Partial<Workspace>) {
     app.setWorkspace((old) => (old ? { ...old, ...patch } : old));
   }
@@ -241,7 +257,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         e.preventDefault();
         setModal("search");
       }
-      if (e.key === "Escape" && !modal) {
+      if (e.key === "Escape" && !modal && !e.defaultPrevented) {
         setExpanded(false);
         setDrawer(false);
       }
@@ -509,14 +525,19 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         <aside>
           <div className="section-title">
             <h2>Watchlist</h2>
-            <span>{list.length}</span>
+            <span aria-live="polite">
+              {ordered.length === list.length
+                ? list.length
+                : ordered.length + " / " + list.length}
+            </span>
             <div className="spacer" />
             <button
               className={"icon " + (edit ? "selected" : "")}
               aria-label="Edit watchlist"
               onClick={() => {
                 setEdit(!edit);
-                setSort(0);
+                setDrag(undefined);
+                watch.current?.scrollTo(0, 0);
               }}
             >
               {edit ? "Done" : <Settings2 />}
@@ -536,31 +557,40 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               <X />
             </button>
           </div>
-          <div className="columns">
-            <span>Symbol</span>
-            <span>{edit ? "" : "Last price"}</span>
-            {edit ? (
+          {edit ? (
+            <div className="columns">
+              <span>Symbol</span>
+              <span />
               <span>Reorder</span>
-            ) : (
-              <button
-                onClick={() => setSort(sort === 0 ? 1 : sort === 1 ? -1 : 0)}
-              >
-                Chg % {sort === 1 ? "↓" : sort === -1 ? "↑" : ""}
-              </button>
-            )}
-          </div>
-          <div className="watch">
+            </div>
+          ) : (
+            <WatchControls
+              view={view}
+              sectors={sectors}
+              onChange={changeView}
+            />
+          )}
+          <div className="watch" ref={watch}>
             {!list.length && (
               <button className="empty" onClick={() => setModal("search")}>
                 <Plus />
                 Add your first stock
               </button>
             )}
-            {ordered.map((item, i) => {
-              const q =
-                item.unavailable || expired(item)
-                  ? undefined
-                  : quotes[item.key];
+            {list.length > 0 && !ordered.length && (
+              <div className="empty watch-no-results">
+                No matching instruments
+                <button
+                  className="link"
+                  onClick={() =>
+                    changeView({ ...initialView, sort: view.sort })
+                  }
+                >
+                  Clear search and filters
+                </button>
+              </div>
+            )}
+            {ordered.map(({ item, quote: q, label }, i) => {
               return (
                 <div
                   key={item.key}
@@ -586,10 +616,10 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                         <b>{item.symbol}</b>
                         <small>
                           {expired(item)
-                            ? "Expired · " + description(item)
+                            ? "Expired · " + label
                             : item.unavailable
-                              ? "Unavailable · " + description(item)
-                              : description(item)}
+                              ? "Unavailable · " + label
+                              : label}
                         </small>
                       </span>
                     </span>
@@ -599,7 +629,11 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                         <span
                           className={
                             "delta " +
-                            (!q ? "" : q.change >= 0 ? "rise" : "fall")
+                            (!q || !q.change
+                              ? ""
+                              : q.change > 0
+                                ? "rise"
+                                : "fall")
                           }
                         >
                           {q ? signed(q.change) + "%" : "—"}
