@@ -48,36 +48,29 @@ test("only unambiguous, enabled NSE equities with valid identifiers are returned
   assert.throws(() => excelDirectory(input, ""));
 });
 
-test("a 1,302-security export uses 27 ordered pages and 131 paced broker batches", async () => {
+test("a 1,302-security export uses 27 ordered pages with one broker batch each", async () => {
   const list = Array.from({ length: 1302 }, (_, i) => item(i + 1));
   const dir = excelDirectory(list, "ALL_EQ");
   let cursor = "",
     pages = 0,
-    calls = 0,
-    pauses = 0;
+    calls = 0;
   const seen = [];
   do {
     const page = excelPage(dir, cursor);
     pages++;
     assert.ok(page.securities.length <= 50);
-    const rows = await excelRows(
-      page.securities,
-      async (keys) => {
-        assert.ok(keys.length <= 10);
-        calls++;
-        return Object.fromEntries(
-          keys
-            .reverse()
-            .map((key) => [
-              key,
-              { price: Number(key.split("-")[1]), updated: 1797595200 },
-            ]),
-        );
-      },
-      async () => {
-        pauses++;
-      },
-    );
+    const rows = await excelRows(page.securities, async (keys) => {
+      assert.equal(keys.length, pages === 27 ? 2 : 50);
+      calls++;
+      return Object.fromEntries(
+        keys
+          .reverse()
+          .map((key) => [
+            key,
+            { price: Number(key.split("-")[1]), updated: 1797595200 },
+          ]),
+      );
+    });
     for (const row of rows) {
       assert.equal(row.isin, item(row.price).isin);
       assert.equal(row.asOf, "2026-12-18T12:00:00");
@@ -89,7 +82,7 @@ test("a 1,302-security export uses 27 ordered pages and 131 paced broker batches
     seen,
     list.map((x) => x.isin),
   );
-  assert.deepEqual([pages, calls, pauses], [27, 131, 131]);
+  assert.deepEqual([pages, calls], [27, 27]);
   const first = excelPage(dir, "");
   assert.equal(
     excelPage(excelDirectory(list.slice(1), "ALL_EQ"), first.next),
@@ -99,24 +92,25 @@ test("a 1,302-security export uses 27 ordered pages and 131 paced broker batches
     assert.equal(excelPage(dir, dir.version + "." + s), null);
 });
 
-test("bad quotes cannot become prices and upstream errors stop the refresh", async () => {
-  const rows = await excelRows(
-    [1, 2, 3, 4].map(item),
-    async () => ({
-      "NSECM-1": { price: 0, updated: 1797595200 },
-      "NSECM-2": { price: NaN, updated: 1797595200 },
-      "NSECM-3": { price: 100, updated: 0 },
+test("an oversized Excel page is rejected before contacting the broker", async () => {
+  await assert.rejects(
+    excelRows(Array.from({ length: 51 }, (_, i) => item(i + 1)), async () => {
+      assert.fail("unexpected broker request");
     }),
-    async () => {},
+    /Invalid Excel page/,
   );
+});
+
+test("bad quotes cannot become prices and upstream errors stop the refresh", async () => {
+  const rows = await excelRows([1, 2, 3, 4].map(item), async () => ({
+    "NSECM-1": { price: 0, updated: 1797595200 },
+    "NSECM-2": { price: NaN, updated: 1797595200 },
+    "NSECM-3": { price: 100, updated: 0 },
+  }));
   assert.deepEqual(rows, []);
   await assert.rejects(
-    excelRows(
-      [item(1)],
-      async () => {
-        throw Error("outage");
-      },
-      async () => {},
-    ),
+    excelRows([item(1)], async () => {
+      throw Error("outage");
+    }),
   );
 });

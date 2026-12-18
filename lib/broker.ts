@@ -62,10 +62,18 @@ async function session(): Promise<string> {
     true,
   );
 }
-async function broker(path: string, params: object) {
+async function broker(path: string, params: object, minIntervalMs = 0) {
   for (let i = 0; i < 2; i++) {
     const token = await session();
+    // The next Excel page is requested only after this one returns. Count
+    // time spent waiting for XTS toward the interval, including on auth retries.
+    const start = performance.now();
     const result = await call(path, params, token);
+    if (minIntervalMs) {
+      const remaining = Math.ceil(minIntervalMs - (performance.now() - start));
+      if (remaining > 0)
+        await new Promise((resolve) => setTimeout(resolve, remaining));
+    }
     if (result !== null) return result;
     await invalidateToken(token);
   }
@@ -173,6 +181,52 @@ function tradingKey(key: string) {
     exchangeInstrumentID: Number(id),
   };
 }
+async function quoteBatch(batch: string[], minIntervalMs = 0) {
+  const out: Record<string, Quote> = {};
+  const result = await broker(
+    "instruments/quotes",
+    {
+      instruments: batch.map(tradingKey),
+      xtsMessageCode: 1501,
+      publishFormat: "JSON",
+    },
+    minIntervalMs,
+  );
+  for (const row of result.listQuotes) {
+    const raw = typeof row === "string" ? JSON.parse(row) : row;
+    const q = raw.Touchline || raw;
+    const key = batch.find((k) => {
+      const item = tradingKey(k);
+      return (
+        item.exchangeInstrumentID === Number(raw.ExchangeInstrumentID) &&
+        item.exchangeSegment === Number(raw.ExchangeSegment)
+      );
+    });
+    if (!key || !(Number(q.LastTradedPrice) > 0)) continue;
+    const timestamp = Number(q.LastUpdateTime);
+    const updated = timestamp < 1600000000 ? timestamp + 315532800 : timestamp;
+    out[key] = {
+      price: +q.LastTradedPrice,
+      change: +q.PercentChange,
+      previous: +q.Close,
+      open: +q.Open,
+      high: +q.High,
+      low: +q.Low,
+      volume: +q.TotalTradedQuantity,
+      updated: Number.isFinite(timestamp) && timestamp > 0 ? updated : 0,
+    };
+  }
+  return out;
+}
+
+// The Excel route caches each page as a unit. Fetch it in one XTS call.
+export async function excelQuotes(keys: string[]) {
+  if (!keys.length || keys.length > 50) throw Error("Invalid Excel batch");
+  const out = await quoteBatch(keys, 1100);
+  if (!Object.keys(out).length) throw Error("No prices");
+  return out;
+}
+
 export async function quotes(keys: string[]) {
   const ids = [...new Set(keys)].sort();
   const digest = await crypto.subtle.digest(
@@ -186,36 +240,7 @@ export async function quotes(keys: string[]) {
       const out: Record<string, Quote> = {};
       for (let offset = 0; offset < ids.length; offset += 10) {
         const batch = ids.slice(offset, offset + 10);
-        const result = await broker("instruments/quotes", {
-          instruments: batch.map(tradingKey),
-          xtsMessageCode: 1501,
-          publishFormat: "JSON",
-        });
-        for (const row of result.listQuotes) {
-          const raw = typeof row === "string" ? JSON.parse(row) : row;
-          const q = raw.Touchline || raw;
-          const key = batch.find((k) => {
-            const item = tradingKey(k);
-            return (
-              item.exchangeInstrumentID === Number(raw.ExchangeInstrumentID) &&
-              item.exchangeSegment === Number(raw.ExchangeSegment)
-            );
-          });
-          if (!key || !(Number(q.LastTradedPrice) > 0)) continue;
-          const timestamp = Number(q.LastUpdateTime);
-          const updated =
-            timestamp < 1600000000 ? timestamp + 315532800 : timestamp;
-          out[key] = {
-            price: +q.LastTradedPrice,
-            change: +q.PercentChange,
-            previous: +q.Close,
-            open: +q.Open,
-            high: +q.High,
-            low: +q.Low,
-            volume: +q.TotalTradedQuantity,
-            updated: Number.isFinite(timestamp) && timestamp > 0 ? updated : 0,
-          };
-        }
+        Object.assign(out, await quoteBatch(batch));
       }
       if (!Object.keys(out).length) throw Error("No prices");
       return out;

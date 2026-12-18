@@ -1,4 +1,4 @@
-import { configured, instruments, quotes } from "../../../lib/broker";
+import { configured, excelQuotes, instruments } from "../../../lib/broker";
 import { cached } from "../../../lib/cache";
 import {
   excelAuthorized,
@@ -39,13 +39,8 @@ export async function GET(request: Request) {
       return reply({ error: "Directory changed. Refresh again." }, 409);
     const rows = await cached(
       page.cacheKey,
-      60,
-      () =>
-        excelRows(
-          page.securities,
-          quotes,
-          () => new Promise((resolve) => setTimeout(resolve, 1100)),
-        ),
+      5,
+      () => excelRows(page.securities, excelQuotes),
       true,
     );
     return reply({ rows, next: page.next });

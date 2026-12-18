@@ -78,36 +78,31 @@ export function excelPage(
   return {
     securities: unique.slice(offset, end),
     next: end < unique.length ? version + "." + end : null,
-    cacheKey: "excel-" + version + "-" + offset,
+    cacheKey: "excel-v2-" + version + "-" + offset,
   };
 }
 
 export async function excelRows(
   securities: Security[],
   load: (keys: string[]) => Promise<Record<string, Quote>>,
-  pause: () => Promise<void>,
 ) {
   const rows: ExcelRow[] = [];
-  for (let start = 0; start < securities.length; start += 10) {
-    const batch = securities.slice(start, start + 10);
-    const quotes = await load(batch.map((item) => item.key));
-    for (const { key, isin } of batch) {
-      const quote = quotes[key];
-      if (
-        !quote ||
-        !Number.isFinite(quote.price) ||
-        quote.price <= 0 ||
-        !Number.isSafeInteger(quote.updated) ||
-        quote.updated < 946684800 ||
-        quote.updated > 4102444800
-      )
-        continue;
-      // StockView stores XTS times as IST wall-clock seconds, like the chart.
-      const asOf = new Date(quote.updated * 1000).toISOString().slice(0, 19);
-      rows.push({ isin, price: quote.price, asOf });
-    }
-    // Include the page boundary. Excel follows the cursor sequentially.
-    await pause();
+  if (securities.length > pageSize) throw Error("Invalid Excel page");
+  const quotes = await load(securities.map((item) => item.key));
+  for (const { key, isin } of securities) {
+    const quote = quotes[key];
+    if (
+      !quote ||
+      !Number.isFinite(quote.price) ||
+      quote.price <= 0 ||
+      !Number.isSafeInteger(quote.updated) ||
+      quote.updated < 946684800 ||
+      quote.updated > 4102444800
+    )
+      continue;
+    // StockView stores XTS times as IST wall-clock seconds, like the chart.
+    const asOf = new Date(quote.updated * 1000).toISOString().slice(0, 19);
+    rows.push({ isin, price: quote.price, asOf });
   }
   return rows;
 }
