@@ -2,6 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import {
+  preferences,
+  contractDisplay,
+  countIn,
+  formatCount,
+  type DisplaySettings,
+} from "../lib/display";
+import { DisplayControls } from "./display-controls";
 import OpenInterestView from "./open-interest-view";
 import type { User } from "@supabase/supabase-js";
 import {
@@ -31,8 +39,8 @@ import { Popover } from "radix-ui";
 import { supabase } from "../lib/account";
 import { hasOpenInterest, type OpenInterest } from "../lib/open-interest";
 import {
-  compact,
   description,
+  exchangeOf,
   expired,
   intervals,
   money,
@@ -104,7 +112,15 @@ function FeedStatus({
   );
 }
 
-function Price({ value, main = false }: { value?: number; main?: boolean }) {
+function Price({
+  value,
+  main = false,
+  points = false,
+}: {
+  value?: number;
+  main?: boolean;
+  points?: boolean;
+}) {
   const ref = useRef<HTMLElement>(null);
   const previous = useRef(value);
   useEffect(() => {
@@ -139,7 +155,9 @@ function Price({ value, main = false }: { value?: number; main?: boolean }) {
   const Tag = main ? "strong" : "span";
   return (
     <Tag ref={ref} className="last-price">
-      {value == null ? "—" : (main ? "₹" : "") + money(value)}
+      {value == null
+        ? "—"
+        : (main && !points ? "₹" : "") + money(value) + (points ? " pts" : "")}
     </Tag>
   );
 }
@@ -147,10 +165,15 @@ function Price({ value, main = false }: { value?: number; main?: boolean }) {
 function InterestStat({
   data,
   contract,
+  item,
+  display,
 }: {
+  item: Instrument;
+  display: DisplaySettings;
   data?: OpenInterest;
   contract: string;
 }) {
+  const { unit, format } = contractDisplay(item, display);
   const updated = data?.updated
     ? new Date(data.updated * 1000).toLocaleString("en-GB", {
         day: "numeric",
@@ -165,9 +188,9 @@ function InterestStat({
     <Popover.Root>
       <Popover.Trigger className="oi-stat" aria-label="Open interest details">
         <small>
-          Open interest <Info aria-hidden="true" />
+          OI ({unit}) <Info aria-hidden="true" />
         </small>
-        <b>{data ? compact(data.value) : "—"}</b>
+        <b>{format(data?.value)}</b>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
@@ -180,12 +203,21 @@ function InterestStat({
         >
           <small>{contract}</small>
           <strong>
-            {data ? data.value.toLocaleString("en-IN") : "OI unavailable"}
+            {data ? format(data.value, true) + " " + unit : "OI unavailable"}
           </strong>
-          <p>
-            Open interest is the outstanding position quantity for this
-            contract.
-          </p>
+          {(item.segment === "NSEFO" || item.segment === "BSEFO") && (
+            <small>
+              Lot size {item.lotSize ?? "—"} ·{" "}
+              {unit === "Qty"
+                ? formatCount(
+                    countIn(data?.value, "Lots", item.lotSize),
+                    display.format,
+                    true,
+                  ) + " Lots"
+                : formatCount(data?.value, display.format, true) + " Qty"}
+            </small>
+          )}
+          <p>Open interest counts outstanding positions in this contract.</p>
           {updated && <small>Exchange update · {updated} IST</small>}
         </Popover.Content>
       </Popover.Portal>
@@ -219,10 +251,15 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const { active, interval, range, list } = state;
   const { user } = app;
   const oiMode = usePathname() === "/open-interest";
-  const { quote, quotes, interest, bars, open, delayed, poll } = usePrices(
-    state,
-    !oiMode,
-  );
+  const { quote, quotes, interest, bars, open, delayed, poll, resolve } =
+    usePrices(state, !oiMode);
+  const display = preferences(state.display);
+  const setDisplay = (display: DisplaySettings) => update({ display });
+  const contract = resolve(active);
+  const points =
+    active.kind === "INDEX" ||
+    (active.kind === "FUT" && contract.indexDerivative);
+  const counts = contractDisplay(contract, display);
   const showInterest =
     hasOpenInterest(active) && !active.unavailable && !expired(active);
   const [modal, setModal] = useState<"search" | "account" | null>(null);
@@ -246,7 +283,11 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const inList = list.some((i) => i.key === active.key);
   const rising = (quote?.change ?? 0) >= 0;
   const changeColor = rising ? "rise" : "fall";
-  const exchange = active.segment === "MCXFO" ? "MCX" : "NSE";
+  const exchange = exchangeOf(active.segment);
+  const preferIntraday =
+    (active.segment === "BSECM" && active.kind === "INDEX") ||
+    active.segment === "NSECO";
+  const mcxIndex = active.segment === "MCXFO" && active.kind === "INDEX";
   const heading = description(active);
   const chartName = active.expiry ? active.symbol + " " + heading : active.name;
   const time = quote?.updated
@@ -268,7 +309,14 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     app.setWorkspace((old) => (old ? { ...old, ...patch } : old));
   }
   function pick(item: Instrument) {
-    update({ active: item });
+    // Some exchange feeds only provide intraday history.
+    if (
+      ((item.segment === "BSECM" && item.kind === "INDEX") ||
+        item.segment === "NSECO") &&
+      typeof intervals[interval] !== "number"
+    )
+      update({ active: item, interval: "5m", range: "Today" });
+    else update({ active: item });
     setModal(null);
     setDrawer(false);
   }
@@ -281,7 +329,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     update({
       list: exists ? list.filter((x) => x.key !== item.key) : [...list, item],
     });
-    setNotice(item.symbol + (exists ? " removed" : " added"));
+    setNotice(
+      item.symbol +
+        " · " +
+        exchangeOf(item.segment) +
+        (exists ? " removed" : " added"),
+    );
   }
   function move(from: number, to: number) {
     if (to < 0 || to >= list.length) return;
@@ -449,6 +502,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                   </small>
                 </button>
                 <div className="company" title={chartName}>
+                  <span className="mobile-exchange">{exchange} · </span>
                   {chartName}
                 </div>
               </div>
@@ -463,7 +517,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               </button>
             </div>
             <div className="price" aria-live="off">
-              <Price key={active.key} main value={quote?.price} />
+              <Price
+                key={active.key}
+                main
+                points={points}
+                value={quote?.price}
+              />
               {quote && (
                 <span className={changeColor}>
                   {signed(quote.price - quote.previous)} ({signed(quote.change)}
@@ -477,6 +536,8 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               key={active.key}
               active={active}
               quote={quote}
+              display={display}
+              setDisplay={setDisplay}
               onSearch={() => setModal("search")}
             />
           ) : (
@@ -574,8 +635,23 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                   </button>
                 </div>
               </div>
+              {preferIntraday &&
+                typeof intervals[interval] !== "number" &&
+                bars?.length === 1 && (
+                  <div className="limited-history" role="status">
+                    Only one bar available from Eureka.{" "}
+                    <button
+                      className="link"
+                      onClick={() => setIntervalChoice("5m")}
+                    >
+                      View 5-minute chart
+                    </button>
+                  </div>
+                )}
               {bars?.length ? (
                 <Chart
+                  counts={counts}
+                  points={!!points}
                   key={active.key + interval}
                   {...{ bars, interval, range, average, volume, reset, dark }}
                 />
@@ -590,15 +666,24 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                         ? "Chart unavailable"
                         : expired(active)
                           ? "Contract expired"
-                          : "No candles for this session"}
-                  {bars && !active.unavailable && (
-                    <button
-                      className="link"
-                      onClick={() => setIntervalChoice("1D")}
-                    >
-                      View daily history
-                    </button>
-                  )}
+                          : mcxIndex
+                            ? "No candle history from Eureka for this index."
+                            : "No candles for this session"}
+                  {bars &&
+                    !active.unavailable &&
+                    !mcxIndex &&
+                    interval !== (preferIntraday ? "5m" : "1D") && (
+                      <button
+                        className="link"
+                        onClick={() =>
+                          setIntervalChoice(preferIntraday ? "5m" : "1D")
+                        }
+                      >
+                        {preferIntraday
+                          ? "View 5-minute chart"
+                          : "View daily history"}
+                      </button>
+                    )}
                 </div>
               )}
               <div className="range">
@@ -627,12 +712,14 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                   Volume: quote?.volume,
                 }).map(([label, v]) => (
                   <div key={label}>
-                    <small>{label}</small>
+                    <small>
+                      {label === "Volume" ? "Vol (" + counts.unit + ")" : label}
+                    </small>
                     <b>
                       {v == null
                         ? "—"
                         : label === "Volume"
-                          ? compact(v)
+                          ? counts.format(v)
                           : money(v)}
                     </b>
                   </div>
@@ -642,6 +729,8 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                     key={active.key}
                     data={interest[active.key]}
                     contract={chartName}
+                    item={contract}
+                    display={display}
                   />
                 )}
               </div>
@@ -725,6 +814,8 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
             )}
             {ordered.map(({ item, quote: q, label }, i) => {
               const oi = interest[item.key];
+              const instrument = resolve(item);
+              const badge = contractDisplay(instrument, display);
               return (
                 <div
                   key={item.key}
@@ -747,7 +838,21 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                     <span className="ticker">
                       {edit ? <GripVertical /> : <Mark item={item} />}
                       <span>
-                        <b>{item.symbol}</b>
+                        <b
+                          className="watch-symbol"
+                          title={
+                            item.symbol +
+                            " · " +
+                            exchangeOf(item.segment) +
+                            " · " +
+                            label
+                          }
+                        >
+                          <span>{item.symbol}</span>
+                          <span className="exchange-tag">
+                            {exchangeOf(item.segment)}
+                          </span>
+                        </b>
                         <small>
                           {expired(item)
                             ? "Expired · " + label
@@ -760,7 +865,14 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                     {!edit && (
                       <>
                         <span className="watch-price">
-                          <Price value={q?.price} />
+                          <Price
+                            value={q?.price}
+                            points={
+                              item.kind === "INDEX" ||
+                              (item.kind === "FUT" &&
+                                instrument.indexDerivative)
+                            }
+                          />
                           {hasOpenInterest(item) &&
                             !expired(item) &&
                             !item.unavailable && (
@@ -768,11 +880,13 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                                 title={
                                   oi
                                     ? "Open interest · " +
-                                      oi.value.toLocaleString("en-IN")
+                                      badge.format(oi.value, true) +
+                                      " " +
+                                      badge.unit
                                     : "Open interest unavailable"
                                 }
                               >
-                                OI {oi ? compact(oi.value) : "—"}
+                                OI {badge.format(oi?.value)} {badge.unit}
                               </small>
                             )}
                         </span>
@@ -833,7 +947,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         />
       )}
       {modal === "account" && (
-        <Account user={user?.email ?? "Local"} close={() => setModal(null)} />
+        <Account user={user?.email ?? "Local"} close={() => setModal(null)}>
+          <div className="display-settings">
+            <b>OI and volume</b>
+            <DisplayControls {...{ display, setDisplay }} />
+          </div>
+        </Account>
       )}
       {(notice || app.saveError) && (
         <div className="toast" role="status">

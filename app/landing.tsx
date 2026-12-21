@@ -31,17 +31,17 @@ const features = [
 
 const markets = [
   [
-    "NSE",
-    "Stocks",
+    "NSE · BSE",
+    "Stocks and indices",
     "Search listed companies by name or symbol and follow their daily price moves.",
   ],
   [
-    "NSE",
+    "NSE · BSE",
     "Futures and options",
     "Find stock and index contracts by expiry, strike and option type.",
   ],
   [
-    "MCX",
+    "NSE · MCX",
     "Commodities",
     "Track commodity contracts, including gold, silver and crude oil.",
   ],
@@ -266,7 +266,7 @@ export default function Landing() {
                 <span>One clear view.</span>
               </h1>
               <p>
-                Track stocks, futures and options across NSE and MCX with
+                Track stocks, futures and options across NSE, BSE and MCX with
                 interactive charts and a personal watchlist.
               </p>
               <div className={styles.ctas}>

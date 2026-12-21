@@ -11,7 +11,6 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import {
-  compact,
   intervals,
   money,
   visibleStart,
@@ -100,6 +99,8 @@ type Props = {
   average: boolean;
   volume: boolean;
   reset: number;
+  counts: ReturnType<typeof import("../lib/display").contractDisplay>;
+  points: boolean;
 };
 export default function Chart({
   bars,
@@ -109,12 +110,14 @@ export default function Chart({
   average,
   volume,
   reset,
+  counts,
+  points,
 }: Props) {
   const node = useRef<HTMLDivElement>(null);
   const engine = useRef<ReturnType<typeof setup> | null>(null);
   const [hovered, setHovered] = useState<number>();
   const view = useRef("");
-  const previous = useRef<Props | null>(null);
+  const previous = useRef<Omit<Props, "counts" | "points"> | null>(null);
   useEffect(() => {
     const current = setup(node.current!, dark, interval, setHovered);
     engine.current = current;
@@ -204,7 +207,8 @@ export default function Chart({
               ] as const
             ).map(([k, v]) => (
               <span key={k}>
-                {k}{" "}
+                {k}
+                {k === "O" && (points ? " (pts)" : " (₹)")}{" "}
                 <strong className={focus.close >= focus.open ? "rise" : "fall"}>
                   {money(v)}
                 </strong>
@@ -212,7 +216,8 @@ export default function Chart({
             ))}
             {volume && (
               <span>
-                Vol <strong>{compact(focus.volume)}</strong>
+                Vol ({counts.unit}){" "}
+                <strong>{counts.format(focus.volume)}</strong>
               </span>
             )}
             {average && <span className="average">SMA 20</span>}

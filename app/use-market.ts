@@ -8,6 +8,7 @@ import {
   applyQuote,
   nowIST,
   tradingHours,
+  segmentOf,
   type Bar,
   type Instrument,
   type Quote,
@@ -142,12 +143,7 @@ function useOpenInterest(ids: string) {
     }
     refresh();
     const timer = setInterval(() => {
-      if (
-        keys.some((key) =>
-          tradingHours(key.startsWith("MCX") ? "MCXFO" : "NSEFO"),
-        )
-      )
-        refresh();
+      if (keys.some((key) => tradingHours(segmentOf(key)))) refresh();
     }, 30000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
@@ -165,6 +161,37 @@ export function usePrices(state: Workspace, showChart = true) {
     (item) => !item.unavailable && !expired(item),
   );
   const ids = instrumentIds(items);
+  const derivativeIds = instrumentIds(
+    items.filter(
+      (item) => item.segment === "NSEFO" || item.segment === "BSEFO",
+    ),
+  );
+  // Refresh legacy saved instruments without delaying price data or assuming a lot size.
+  const [contracts, setContracts] = useState<Instrument[]>([]);
+  useEffect(() => {
+    if (!derivativeIds) return;
+    const controller = new AbortController();
+    market<Instrument[]>("contracts", { ids: derivativeIds }, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setContracts(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setContracts([]);
+      });
+    return () => controller.abort();
+  }, [derivativeIds]);
+  function resolve(item: Instrument) {
+    return (
+      contracts.find(
+        (c) =>
+          c.key === item.key &&
+          c.symbol === item.symbol &&
+          c.expiry === item.expiry &&
+          c.kind === item.kind &&
+          c.strike === item.strike,
+      ) ?? item
+    );
+  }
   const interest = useOpenInterest(
     instrumentIds(items.filter(hasOpenInterest)),
   );
@@ -192,9 +219,7 @@ export function usePrices(state: Workspace, showChart = true) {
     async function refresh(force = false) {
       if (loading || document.hidden) return;
       const nextAt = Date.now() + delay;
-      const trading = keys.some((k) =>
-        tradingHours(k.startsWith("MCX") ? "MCXFO" : "NSECM"),
-      );
+      const trading = keys.some((k) => tradingHours(segmentOf(k)));
       if (!force && !trading) {
         setPoll((prev) => ({ ...prev, nextAt }));
         timer = setTimeout(refresh, delay);
@@ -246,26 +271,32 @@ export function usePrices(state: Workspace, showChart = true) {
     active.unavailable || expired(active) ? undefined : quotes[active.key];
   const stale = Boolean(open && q && Math.abs(nowIST() - q.updated) > 90);
   const freshQuote = open && !stale ? q : undefined;
+  const quoteOnlyIndex = active.segment === "MCXFO" && active.kind === "INDEX";
   // History and quotes arrive independently. Merge whichever arrives second.
   const receiveHistory = useEffectEvent((bars: Bar[]) => {
     setChart({
       id,
-      bars: freshQuote
-        ? applyQuote(bars, freshQuote, interval, active.segment)
-        : bars,
+      bars:
+        freshQuote && (!quoteOnlyIndex || bars.length)
+          ? applyQuote(bars, freshQuote, interval, active.segment)
+          : bars,
       error: false,
     });
   });
   useEffect(() => {
     if (!freshQuote) return;
     setChart((prev) => {
-      if (prev?.id !== id || (prev.error && !prev.bars.length)) return prev;
+      if (
+        prev?.id !== id ||
+        ((prev.error || quoteOnlyIndex) && !prev.bars.length)
+      )
+        return prev;
       return {
         ...prev,
         bars: applyQuote(prev.bars, freshQuote, interval, active.segment),
       };
     });
-  }, [freshQuote, id, interval, active.segment]);
+  }, [freshQuote, id, interval, active.segment, quoteOnlyIndex]);
   useEffect(() => {
     if (!showChart) return;
     if (active.unavailable || expired(active)) {
@@ -307,6 +338,7 @@ export function usePrices(state: Workspace, showChart = true) {
     };
   }, [active.key, interval, id, active, showChart]);
   return {
+    resolve,
     interest,
     quotes,
     quote: q,

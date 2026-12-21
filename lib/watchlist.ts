@@ -1,4 +1,4 @@
-import type { Instrument, Quote } from "./market";
+import type { Instrument, Quote, ExchangeFilter } from "./market";
 import groups from "./sectors.json" with { type: "json" };
 
 // NSE Nifty Total Market, Industry grouped by Symbol, retrieved 2026-12-18.
@@ -18,7 +18,10 @@ const indexSymbols = new Set([
 export function sectorFor(item: Instrument) {
   if (
     item.kind === "INDEX" ||
+    item.indexDerivative ||
     item.segment === "MCXFO" ||
+    item.segment === "NSECO" ||
+    ["REIT", "InvIT", "SGB"].includes(item.kind) ||
     (item.segment === "NSEFO" && indexSymbols.has(item.symbol))
   )
     return "No sector";
@@ -31,7 +34,11 @@ export const types = [
   "Futures",
   "Options",
   "Indices",
-  "MCX",
+  "SME",
+  "REITs",
+  "InvITs",
+  "Gold bonds",
+  "Commodities",
 ] as const;
 export const movements = ["All", "Gainers", "Losers", "Unchanged"] as const;
 export const columns = {
@@ -43,13 +50,15 @@ export type Column = keyof typeof columns;
 type Sort = { column: Column; direction: "asc" | "desc" } | null;
 export type WatchView = {
   query: string;
-  type: (typeof types)[number];
+  exchange: ExchangeFilter;
+  type: (typeof types)[number] | "MCX";
   movement: (typeof movements)[number];
   sector: string;
   sort: Sort;
 };
 export const initialView: WatchView = {
   query: "",
+  exchange: "All",
   type: "All",
   movement: "All",
   sector: "",
@@ -66,6 +75,14 @@ export function nextSort(current: Sort, column: Column): Sort {
 type Row = { item: Instrument; quote?: Quote; sector: string; label: string };
 const categories = {
   EQ: "Equities",
+  BE: "Equities",
+  BZ: "Equities",
+  IT: "Equities",
+  PP: "Equities",
+  SME: "SME",
+  REIT: "REITs",
+  InvIT: "InvITs",
+  SGB: "Gold bonds",
   INDEX: "Indices",
   FUT: "Futures",
   CE: "Options",
@@ -74,15 +91,20 @@ const categories = {
 
 export function visibleRows(
   rows: Row[],
-  { query, type, movement, sector, sort }: WatchView,
+  { query, type, exchange, movement, sector, sort }: WatchView,
 ) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visible = rows.filter((row) => {
     const { item, quote } = row;
+    if (exchange !== "All" && !item.segment.startsWith(exchange)) return false;
     if (
       type === "MCX"
         ? item.segment !== "MCXFO"
-        : type !== "All" && categories[item.kind] !== type
+        : type === "Commodities"
+          ? item.segment !== "MCXFO" && item.segment !== "NSECO"
+          : type !== "All" &&
+            categories[item.kind] !== type &&
+            !(type === "Equities" && item.kind === "SME")
     )
       return false;
     if (sector && sector !== row.sector) return false;
@@ -104,7 +126,10 @@ export function visibleRows(
       item.expiry,
       item.strike,
       item.kind,
+      item.series,
+      item.isin,
       item.segment,
+      item.segment === "BSECM" ? item.key?.slice(6) : "",
       row.sector,
     ]
       .join(" ")

@@ -84,6 +84,8 @@ function record(previous: History, next: Snapshot) {
   return result;
 }
 
+// A short in-memory cache avoids replaying a full sequence of requests on tab changes.
+const recent = new Map<string, { expires: number; series: Minute[] }>();
 export function useChain(
   ids: string,
   reference: string,
@@ -134,26 +136,18 @@ export function useChain(
     setLoaded(ids);
   });
   useEffect(() => {
-    if (!ids || loaded !== ids) return;
+    if (!ids) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const keys = [reference, ...ids.split(",")].filter(Boolean);
+    const keys = ids.split(",");
+    if (reference) keys.splice(2, 0, reference);
     let busy = false;
     async function fill() {
       if (busy || document.hidden) return;
       busy = true;
       setHistoryError(false);
       try {
-        const pending = keys.filter((k) => !completed.current.has(k));
-        for (let i = 0; i < pending.length; i += 4) {
-          if (signal.aborted || document.hidden) return;
-          const batch = pending.slice(i, i + 4);
-          const next = await market<History>(
-            "oi-history",
-            { ids: batch.join(",") },
-            signal,
-          );
-          if (signal.aborted) return;
+        function merge(batch: string[], next: History) {
           batch.forEach((k) => completed.current.add(k));
           setHistory((prev) => {
             const merged = { ...prev };
@@ -168,6 +162,41 @@ export function useChain(
             return merged;
           });
         }
+        const cached: History = {};
+        const today = startDay(nowIST());
+        const pending = keys.filter((key) => {
+          if (completed.current.has(key)) return false;
+          const hit = recent.get(key);
+          if (
+            !hit ||
+            hit.expires < Date.now() ||
+            !hit.series.length ||
+            hit.series[0][0] < today
+          )
+            return true;
+          cached[key] = hit.series;
+          return false;
+        });
+        if (Object.keys(cached).length) merge(Object.keys(cached), cached);
+        // Prioritise the ATM pair before requesting the reference and outer strikes.
+        let first = true;
+        while (pending.length) {
+          if (signal.aborted || document.hidden) return;
+          const batch = pending.splice(0, first ? 2 : 4);
+          first = false;
+          const next = await market<History>(
+            "oi-history",
+            { ids: batch.join(",") },
+            AbortSignal.any([signal, AbortSignal.timeout(45000)]),
+          );
+          if (signal.aborted) return;
+          for (const key of batch) {
+            if (!next[key]?.length) continue;
+            if (recent.size >= 160) recent.delete(recent.keys().next().value!);
+            recent.set(key, { series: next[key], expires: Date.now() + 90000 });
+          }
+          merge(batch, next);
+        }
       } catch {
         if (!signal.aborted) setHistoryError(true);
       } finally {
@@ -180,7 +209,7 @@ export function useChain(
       controller.abort();
       document.removeEventListener("visibilitychange", fill);
     };
-  }, [ids, loaded, reference, attempt]);
+  }, [ids, reference, attempt]);
   const remaining = ids
     ? ids.split(",").filter((k) => !completed.current.has(k)).length
     : 0;

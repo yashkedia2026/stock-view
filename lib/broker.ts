@@ -1,3 +1,12 @@
+import {
+  parseCash,
+  parseCommodityIndex,
+  searchPage,
+  parseIndices,
+  searchSegments,
+  findInstruments,
+} from "./directory";
+import { countListing, type Coverage } from "./coverage";
 import { parseDerivative } from "./contracts";
 import { parseOpenInterest, type InterestMap } from "./open-interest";
 import {
@@ -10,6 +19,9 @@ import { cached, invalidateToken } from "./cache";
 import { XtsError, xtsCredential, xtsResult } from "./xts-response";
 import {
   aggregate,
+  commodity,
+  segmentOf,
+  quoteTime,
   day,
   intervals,
   nowIST,
@@ -19,17 +31,20 @@ import {
   type Interval,
   type Quote,
   type Segment,
+  type CashSegment,
+  type DerivativeSegment,
+  type ExchangeFilter,
   type Bar,
 } from "./market";
 
-const codes = { NSECM: 1, NSEFO: 2, MCXFO: 51 };
+const codes = { NSECM: 1, NSEFO: 2, NSECO: 4, BSECM: 11, BSEFO: 12, MCXFO: 51 };
 const base = "https://algo.eurekasecurities.net/apimarketdata";
 const appKey = xtsCredential(process.env.XTS_APP_KEY);
 const secretKey = xtsCredential(process.env.XTS_SECRET_KEY);
 export const configured = Boolean(appKey && secretKey);
 type Params = Record<string, string | number>;
 async function call(path: string, params: object, token?: string) {
-  const get = path === "instruments/ohlc";
+  const get = path === "instruments/ohlc" || path === "instruments/indexlist";
   const query = get
     ? "?" + new URLSearchParams(params as Record<string, string>)
     : "";
@@ -100,100 +115,123 @@ async function broker(path: string, params: object, minIntervalMs = 0) {
   throw Error("Session expired");
 }
 
+function parseListing(fields: string[], segment: Segment, today: string) {
+  if (segment === "NSECM" || segment === "BSECM")
+    return parseCash(fields, segment);
+  if (segment === "MCXFO" && fields[2] === "16")
+    return parseCommodityIndex(fields);
+  return parseDerivative(fields, segment, today);
+}
+// Audit the raw feed with the same rules as the finder. Load one segment at a time.
+export async function auditCoverage() {
+  const groups: Coverage = {};
+  const today = new Date(nowIST() * 1000).toISOString().slice(0, 10);
+  for (const segment of searchSegments("All", "All")) {
+    const master: string = await broker("instruments/master", {
+      exchangeSegmentList: [segment],
+    });
+    let included = 0;
+    for (const line of master.split("\n")) {
+      if (!line.trim()) continue;
+      const fields = line.split("|");
+      const item = parseListing(fields, segment, today);
+      if (item) included++;
+      countListing(groups, segment, fields[2], fields[5], !!item);
+    }
+    if (!included) throw Error("Missing instrument directory");
+    if (segment === "NSECM" || segment === "BSECM") {
+      const { indexList } = await broker("instruments/indexlist", {
+        exchangeSegment: codes[segment],
+      });
+      const count = parseIndices(segment, indexList).length;
+      if (!count) throw Error("Missing index directory");
+      countListing(groups, segment, "INDEX", "directory", true, count);
+      countListing(
+        groups,
+        segment,
+        "INDEX",
+        "directory",
+        false,
+        indexList.length - count,
+      );
+    }
+  }
+  return groups;
+}
+
 export function instruments(segment: Segment): Promise<Instrument[]> {
   return cached(
-    "instruments-v2-" + segment + "-" + startDay(nowIST()),
+    "instruments-v5-" + segment + "-" + startDay(nowIST()),
     day,
     async () => {
       const master: string = await broker("instruments/master", {
         exchangeSegmentList: [segment],
       });
-      const list: Instrument[] =
-        segment === "NSECM"
-          ? [
-              {
-                key: "NSECM-26000",
-                symbol: "NIFTY",
-                name: "Nifty 50",
-                kind: "INDEX",
-                segment,
-              },
-              {
-                key: "NSECM-26001",
-                symbol: "BANKNIFTY",
-                name: "Nifty Bank",
-                kind: "INDEX",
-                segment,
-              },
-            ]
-          : [];
+      const list: Instrument[] = [];
       const today = new Date(nowIST() * 1000).toISOString().slice(0, 10);
       for (const line of master.split("\n")) {
         const fields = line.split("|");
-        const [market, id, , symbol] = fields;
-        const series = fields[5] ?? "";
-        if (market !== segment || !/^\d+$/.test(id) || !symbol) continue;
-        const key = segment + "-" + id;
-        if (segment === "NSECM") {
-          if (series === "EQ") {
-            const name = (fields[18] || fields[14] || symbol)
-              .trim()
-              .replace(/-EQ$/, "")
-              .split(" ")
-              .map((word) =>
-                word === symbol || word.length <= 2
-                  ? word
-                  : word[0] + word.slice(1).toLowerCase(),
-              )
-              .join(" ");
-            const isin = fields[15]?.trim();
-            list.push({ key, symbol, segment, kind: "EQ", name, isin });
-          }
-          continue;
-        }
-        const contract = parseDerivative(fields, segment, today);
-        if (contract) list.push(contract);
+        const item = parseListing(fields, segment, today);
+        if (item) list.push(item);
       }
+      if (!list.length) throw Error("Empty instrument directory");
       return list;
     },
   );
 }
-export async function search(query: string, filter: string) {
-  const segments: Segment[] =
-    filter === "EQ" || filter === "INDEX"
-      ? ["NSECM"]
-      : filter === "MCX"
-        ? ["MCXFO"]
-        : filter === "All"
-          ? ["NSECM", "NSEFO", "MCXFO"]
-          : ["NSEFO", "MCXFO"];
-  const words = query.toUpperCase().split(/\s+/);
-  const sources = await Promise.allSettled(segments.map(instruments));
+
+// Keep index discovery independent of the much larger security masters.
+export function indices(segment: CashSegment) {
+  return cached(
+    "indices-" + segment + "-" + startDay(nowIST()),
+    day,
+    async () => {
+      const data = await broker("instruments/indexlist", {
+        exchangeSegment: codes[segment],
+      });
+      const list = parseIndices(segment, data.indexList);
+      if (!list.length) throw Error("Empty index directory");
+      return list;
+    },
+  );
+}
+
+// Retain one sorted directory for paging without an unbounded per-query cache.
+let lastSearch:
+  { key: string; matches: Instrument[]; until: number } | undefined;
+export async function search(
+  query: string,
+  filter: string,
+  exchange: ExchangeFilter = "All",
+  page = 1,
+) {
+  const key = JSON.stringify([startDay(nowIST()), query, filter, exchange]);
+  if (lastSearch?.key === key && lastSearch.until > Date.now())
+    return searchPage(lastSearch.matches, page);
+  const jobs: Promise<Instrument[]>[] = [];
+  for (const segment of searchSegments(filter, exchange)) {
+    if (
+      (segment === "NSECM" || segment === "BSECM") &&
+      (filter === "All" || filter === "INDEX")
+    )
+      jobs.push(indices(segment));
+    if (filter !== "INDEX" || segment === "MCXFO")
+      jobs.push(instruments(segment));
+  }
+  if (!jobs.length) return searchPage([], page);
+  const sources = await Promise.allSettled(jobs);
   if (sources.every((s) => s.status === "rejected"))
     throw Error("Search unavailable");
-  const matches = sources
-    .flatMap((s) => (s.status === "fulfilled" ? s.value : []))
-    .filter((i) => {
-      if (["EQ", "INDEX", "FUT"].includes(filter) && i.kind !== filter)
-        return false;
-      if (filter === "OPT" && i.kind !== "CE" && i.kind !== "PE") return false;
-      const haystack = [i.symbol, i.name, i.expiry, i.kind, i.strike]
-        .join(" ")
-        .toUpperCase();
-      return words.every((word) => haystack.includes(word));
-    });
-  const rank = (i: Instrument) =>
-    (i.symbol === words[0] ? 0 : i.symbol.startsWith(words[0]) ? 4 : 8) +
-    (i.kind === "EQ" || i.kind === "INDEX" ? 0 : i.kind === "FUT" ? 1 : 2);
-  return matches
-    .sort(
-      (a, b) =>
-        rank(a) - rank(b) ||
-        (a.expiry ?? "").localeCompare(b.expiry ?? "") ||
-        a.symbol.localeCompare(b.symbol),
-    )
-    .slice(0, 80);
+  const partial = sources.some((s) => s.status === "rejected");
+  const matches = findInstruments(
+    sources.flatMap((s) => (s.status === "fulfilled" ? s.value : [])),
+    query,
+    filter,
+  );
+  if (!partial) lastSearch = { key, matches, until: Date.now() + 60000 };
+  return searchPage(matches, page, partial);
 }
+
 function tradingKey(key: string) {
   const [segment, id] = key.split("-");
   return {
@@ -224,7 +262,7 @@ async function quoteBatch(batch: string[], minIntervalMs = 0) {
     });
     if (!key || !(Number(q.LastTradedPrice) > 0)) continue;
     const timestamp = Number(q.LastUpdateTime);
-    const updated = timestamp < 1600000000 ? timestamp + 315532800 : timestamp;
+    const updated = quoteTime(timestamp);
     out[key] = {
       price: +q.LastTradedPrice,
       change: +q.PercentChange,
@@ -256,18 +294,46 @@ async function batchCacheKey(prefix: string, ids: string[]) {
 }
 
 export async function optionExpiries(
-  segment: "NSEFO" | "MCXFO",
+  segment: DerivativeSegment,
   symbol: string,
+  sourceKey?: string,
 ) {
-  const [contracts, cash] = await Promise.all([
-    instruments(segment),
-    segment === "NSEFO" ? instruments("NSECM") : [],
-  ]);
-  return optionDirectory(
-    contracts,
-    symbol,
-    cash.find((item) => item.symbol === symbol)?.key,
-  );
+  const contracts = await instruments(segment);
+  if (segment === "MCXFO" || segment === "NSECO") {
+    if (
+      sourceKey &&
+      !contracts.some((c) => c.key === sourceKey && c.symbol === symbol)
+    )
+      return [];
+    return optionDirectory(contracts, symbol);
+  }
+  const cashSegment = segment === "BSEFO" ? "BSECM" : "NSECM";
+  const matching = contracts.filter((item) => item.symbol === symbol);
+  const option = matching.find((c) => c.kind === "CE" || c.kind === "PE");
+  if (!option) return [];
+  const cash = option.indexDerivative
+    ? await indices(cashSegment)
+    : await instruments(cashSegment);
+  // Bind BSE stock options by the master underlying ID, even when symbols overlap.
+  const spot =
+    segment === "BSEFO" &&
+    !option.indexDerivative &&
+    option.underlyingId &&
+    option.underlyingId !== "-1"
+      ? cash.find((c) => c.contractId === option.underlyingId)
+      : cash.find(
+          (c) =>
+            c.symbol === symbol &&
+            (option.indexDerivative ? c.kind === "INDEX" : c.kind === "EQ"),
+        );
+  if (
+    sourceKey &&
+    (sourceKey.startsWith(cashSegment + "-")
+      ? sourceKey !== spot?.key
+      : !matching.some((c) => c.key === sourceKey))
+  )
+    return [];
+  return optionDirectory(matching, symbol, spot?.key);
 }
 
 export async function openInterest(keys: string[]) {
@@ -396,7 +462,7 @@ async function history(
       continue;
     let time = ts;
     if (typeof step === "number") {
-      const origin = startDay(ts) + (key.startsWith("MCX") ? 32400 : 33300);
+      const origin = startDay(ts) + (commodity(segmentOf(key)) ? 32400 : 33300);
       time = origin + Math.floor((ts - origin) / step) * step;
     }
     bars.set(time, { time, open, high, low, close, volume: volume || 0 });

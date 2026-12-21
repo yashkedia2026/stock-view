@@ -8,6 +8,7 @@ export type Expiry = {
   future?: string;
   futureExpiry?: string;
   lotSize?: number;
+  indexDerivative?: boolean;
   strikes: Strike[];
 };
 export type Snapshot = { interest: InterestMap; quotes: Record<string, Quote> };
@@ -41,22 +42,51 @@ export function optionDirectory(
     byDate.set(c.expiry!, group);
   }
   return [...byDate.keys()].sort().map((date) => {
-    const first = options.find((o) => o.expiry === date)!;
-    // MCX options are written on a specific future, sometimes expiring in a different month.
+    const group = options.filter((o) => o.expiry === date);
+    const first = group[0];
+    const size = first.lotSize;
+    const uniform =
+      Number.isSafeInteger(size) &&
+      Number(size) > 0 &&
+      group.every((o) => o.lotSize === size);
+    // MCX index options link to the index. Other MCX options link to an exact future.
+    const indexSpot =
+      first.segment === "MCXFO" && first.indexDerivative && first.underlyingId
+        ? contracts.find(
+            (c) =>
+              c.kind === "INDEX" &&
+              c.segment === first.segment &&
+              c.symbol === symbol &&
+              c.contractId === first.underlyingId,
+          )
+        : undefined;
     const future =
-      first.segment === "MCXFO"
+      first.segment === "MCXFO" && !first.indexDerivative
         ? futures.find(
-            (f) => first.underlyingId && f.contractId === first.underlyingId,
+            (f) =>
+              f.segment === first.segment &&
+              first.underlyingId &&
+              f.contractId === first.underlyingId,
           )
         : futures
-            .filter((f) => f.symbol === symbol && f.expiry! >= date)
+            .filter(
+              (f) =>
+                f.segment === first.segment &&
+                f.symbol === symbol &&
+                f.expiry! >= date &&
+                ((first.segment !== "NSECO" && first.segment !== "MCXFO") ||
+                  (!!first.underlyingId &&
+                    first.underlyingId !== "-1" &&
+                    f.underlyingId === first.underlyingId)),
+            )
             .sort((a, b) => a.expiry!.localeCompare(b.expiry!))[0];
     return {
       date,
-      spot,
+      spot: indexSpot?.key ?? spot,
       future: future?.key,
       futureExpiry: future?.expiry,
-      lotSize: first.lotSize,
+      lotSize: uniform ? size : undefined,
+      indexDerivative: first.indexDerivative,
       strikes: [...byDate.get(date)!.values()].sort(
         (a, b) => a.strike - b.strike,
       ),

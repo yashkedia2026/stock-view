@@ -1,6 +1,4 @@
-import type { Instrument, Segment, Workspace } from "./market";
-
-type DerivativeSegment = Exclude<Segment, "NSECM">;
+import type { Instrument, DerivativeSegment, Workspace } from "./market";
 
 export function parseDerivative(
   fields: string[],
@@ -12,8 +10,13 @@ export function parseDerivative(
 
   // XTS uses the same FUTSTK/FUTIDX series for outrights (1) and spreads (4).
   // A spread's first leg can have the same expiry as the requested future.
-  const future = type === "1" && series.startsWith("FUT");
-  const option = type === "2" && series.startsWith("OPT");
+  const bse = segment === "BSEFO";
+  const future =
+    type === "1" &&
+    (bse ? ["IF", "SF"].includes(series) : series.startsWith("FUT"));
+  const option =
+    type === "2" &&
+    (bse ? ["IO", "SO"].includes(series) : series.startsWith("OPT"));
   if (!future && !option) return;
 
   const position = fields.findIndex(
@@ -30,7 +33,13 @@ export function parseDerivative(
     expiry,
     contractId: fields[7],
     underlyingId: fields[14],
-    lotSize: Number(fields[12]) > 0 ? Number(fields[12]) : undefined,
+    indexDerivative: bse ? series.startsWith("I") : series.endsWith("IDX"),
+    lotSize:
+      /^\d+$/.test(fields[12]) &&
+      Number.isSafeInteger(+fields[12]) &&
+      +fields[12] > 0
+        ? +fields[12]
+        : undefined,
   };
   if (future) return { ...contract, kind: "FUT", instrumentType: 1 };
 
@@ -60,13 +69,14 @@ export async function restoreFutures(
       item.kind === "FUT" &&
       item.instrumentType !== 1 &&
       item.segment !== "NSECM" &&
+      item.segment !== "BSECM" &&
       item.expiry &&
       item.expiry >= today,
   );
   if (!pending.length) return state;
 
   const replacements = new Map<Instrument, Instrument>();
-  for (const segment of ["NSEFO", "MCXFO"] as const) {
+  for (const segment of ["NSEFO", "BSEFO", "MCXFO", "NSECO"] as const) {
     const items = pending.filter((item) => item.segment === segment);
     if (!items.length) continue;
     const symbols = [...new Set(items.map((item) => item.symbol))];

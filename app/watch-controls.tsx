@@ -1,4 +1,6 @@
 import { useRef } from "react";
+import { filters as instrumentFilters, searchSegments } from "../lib/directory";
+import { exchanges, type ExchangeFilter } from "../lib/market";
 import {
   ArrowDown,
   ArrowUp,
@@ -18,6 +20,13 @@ import {
   type WatchView,
 } from "../lib/watchlist";
 
+function available(type: WatchView["type"], exchange: ExchangeFilter) {
+  const key = Object.entries(instrumentFilters).find(
+    ([, label]) => label === type,
+  )?.[0];
+  return !key || searchSegments(key, exchange).length > 0;
+}
+
 type Props = {
   view: WatchView;
   onChange: (view: WatchView) => void;
@@ -27,6 +36,7 @@ type Props = {
 export function WatchControls({ view, onChange, sectors }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const filters = [
+    { key: "exchange", label: view.exchange === "All" ? "" : view.exchange },
     { key: "type", label: view.type === "All" ? "" : view.type },
     { key: "sector", label: view.sector },
     { key: "movement", label: view.movement === "All" ? "" : view.movement },
@@ -89,18 +99,45 @@ export function WatchControls({ view, onChange, sectors }: Props) {
                   className="link"
                   disabled={!active.length}
                   onClick={() =>
-                    change({ type: "All", sector: "", movement: "All" })
+                    change({
+                      exchange: "All",
+                      type: "All",
+                      sector: "",
+                      movement: "All",
+                    })
                   }
                 >
                   Reset filters
                 </button>
               </div>
               <fieldset>
+                <legend>Exchange</legend>
+                <div className="watch-choices venues">
+                  {exchanges.map((exchange) => (
+                    <button
+                      key={exchange}
+                      aria-pressed={view.exchange === exchange}
+                      onClick={() =>
+                        change({
+                          exchange,
+                          ...(!available(view.type, exchange)
+                            ? { type: "All" as const }
+                            : {}),
+                        })
+                      }
+                    >
+                      {exchange}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset>
                 <legend>Instrument type</legend>
-                <div className="watch-choices">
+                <div className="watch-choices instrument-types">
                   {types.map((type) => (
                     <button
                       key={type}
+                      disabled={!available(type, view.exchange)}
                       aria-pressed={view.type === type}
                       onClick={() => change({ type })}
                     >

@@ -1,8 +1,25 @@
 import { Dialog } from "radix-ui";
-import { Check, Plus, Search, X } from "lucide-react";
+import { filters, searchSegments } from "../lib/directory";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Check,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { market, supabase } from "../lib/account";
-import { description, starterSymbols, type Instrument } from "../lib/market";
+import {
+  description,
+  commodity,
+  type SearchPage,
+  starterSymbols,
+  exchangeOf,
+  exchanges,
+  type ExchangeFilter,
+  type Instrument,
+} from "../lib/market";
 
 const localLogos = new Set([...starterSymbols, "TATAMOTORS"]);
 const labels = new Map([
@@ -11,13 +28,19 @@ const labels = new Map([
   ["CRUDEOIL", "Oil"],
   ["NIFTY", "N"],
   ["BANKNIFTY", "BN"],
+  ["SENSEX", "SX"],
+  ["BANKEX", "BX"],
 ]);
 
 export function Mark({ item }: { item: Instrument }) {
   const { symbol, segment, kind } = item;
   const [failed, setFailed] = useState("");
   const company =
-    segment !== "MCXFO" && kind !== "INDEX" && !labels.has(symbol);
+    !commodity(segment) &&
+    kind !== "SGB" &&
+    kind !== "INDEX" &&
+    !item.indexDerivative &&
+    !labels.has(symbol);
   const show = company && failed !== symbol && /^[A-Z0-9&.-]+$/.test(symbol);
   const src = localLogos.has(symbol)
     ? "/logos/" + symbol + ".png"
@@ -92,17 +115,24 @@ export function Finder({
   close: () => void;
 }) {
   const [q, setQ] = useState("");
+  const [exchange, setExchange] = useState<ExchangeFilter>("All");
   const [filter, setFilter] = useState("All");
-  const [results, setResults] = useState<Instrument[]>([]);
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState<SearchPage>();
+  const results = data?.items ?? [];
   const [message, setMessage] = useState("");
   useEffect(() => {
     const abort = new AbortController();
     setMessage("Searching…");
     const timer = setTimeout(() => {
-      market<Instrument[]>("search", { q, filter }, abort.signal)
+      market<SearchPage>(
+        "search",
+        { q, filter, exchange, page: String(page) },
+        abort.signal,
+      )
         .then((items) => {
           if (!abort.signal.aborted) {
-            setResults(items);
+            setData(items);
             setMessage("");
           }
         })
@@ -115,7 +145,7 @@ export function Finder({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [q, filter]);
+  }, [q, filter, exchange, page]);
   return (
     <Modal title="Find an instrument" close={close}>
       <label className="finder-input">
@@ -124,32 +154,118 @@ export function Finder({
           autoFocus
           aria-label="Search instruments"
           value={q}
-          placeholder="Search by stock, contract or strike"
-          onChange={(e) => setQ(e.target.value)}
+          placeholder="Symbol, ISIN, BSE code or strike"
+          maxLength={64}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(1);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !message && results[0]) choose(results[0]);
           }}
         />
       </label>
-      <div className="filters">
-        {Object.entries({
-          All: "All",
-          EQ: "Equities",
-          INDEX: "Indices",
-          FUT: "Futures",
-          OPT: "Options",
-          MCX: "MCX",
-        }).map(([k, v]) => (
+      <div
+        className="filters exchange-choices"
+        role="group"
+        aria-label="Exchange"
+      >
+        {exchanges.map((value) => (
           <button
+            key={value}
+            className={exchange === value ? "selected" : ""}
+            aria-pressed={exchange === value}
+            onClick={() => {
+              setExchange(value);
+              setPage(1);
+              if (!searchSegments(filter, value).length) setFilter("All");
+            }}
+          >
+            {value}
+          </button>
+        ))}
+      </div>
+      <div
+        className="filters instrument-choices"
+        role="group"
+        aria-label="Instrument type"
+      >
+        {Object.entries(filters).map(([k, v]) => (
+          <button
+            aria-pressed={filter === k}
+            disabled={!searchSegments(k, exchange).length}
             className={filter === k ? "selected" : ""}
             key={k}
-            onClick={() => setFilter(k)}
+            onClick={() => {
+              setFilter(k);
+              setPage(1);
+            }}
           >
             {v}
           </button>
         ))}
       </div>
-      <div className="results">
+      {!message && data && (
+        <div className="finder-pages">
+          <small role="status">
+            {data.total.toLocaleString("en-IN")}{" "}
+            {filter === "INDEX"
+              ? data.total === 1
+                ? "index"
+                : "indices"
+              : data.total === 1
+                ? "result"
+                : "results"}
+            {exchange === "All" ? "" : " on " + exchange}
+          </small>
+          {data.pages > 1 && (
+            <form
+              key={data.page}
+              onSubmit={(e) => {
+                e.preventDefault();
+                setPage(Number(new FormData(e.currentTarget).get("page")));
+              }}
+            >
+              <button
+                type="button"
+                className="icon"
+                aria-label="Previous page"
+                disabled={data.page === 1}
+                onClick={() => setPage(data.page - 1)}
+              >
+                <ChevronLeft />
+              </button>
+              <input
+                aria-label="Page number"
+                type="number"
+                inputMode="numeric"
+                required
+                name="page"
+                min="1"
+                max={data.pages}
+                defaultValue={data.page}
+                onFocus={(e) => e.target.select()}
+              />
+              <span>of {data.pages}</span>
+              <button
+                type="button"
+                className="icon"
+                aria-label="Next page"
+                disabled={data.page === data.pages}
+                onClick={() => setPage(data.page + 1)}
+              >
+                <ChevronRight />
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+      {!message && data?.partial && (
+        <small role="alert">
+          Partial results. Some exchange data is unavailable.
+        </small>
+      )}
+      <div className="results" key={[q, filter, exchange, page].join(":")}>
         {message ||
           (!results.length
             ? "No instruments found"
@@ -159,18 +275,33 @@ export function Finder({
                   <div className="result" key={x.key}>
                     <button onClick={() => choose(x)}>
                       <Mark item={x} />
-                      <span>
+                      <span className="result-name">
                         <b>{x.symbol}</b>
-                        <small>{description(x)}</small>
+                        <small title={description(x)}>
+                          {x.segment === "BSECM" && x.kind === "EQ"
+                            ? x.key.slice(6) + " · "
+                            : ""}
+                          {description(x)}
+                        </small>
                       </span>
                       <small>
-                        {x.segment === "MCXFO" ? "MCX" : "NSE"} · {x.kind}
+                        <span className="exchange-tag">
+                          {exchangeOf(x.segment)}
+                        </span>{" "}
+                        {x.kind}
                       </small>
                     </button>
                     <button
                       className="icon"
                       onClick={() => toggle(x)}
-                      aria-label={(added ? "Remove " : "Add ") + x.symbol}
+                      aria-label={
+                        (added ? "Remove " : "Add ") +
+                        x.symbol +
+                        " " +
+                        exchangeOf(x.segment) +
+                        " " +
+                        description(x)
+                      }
                     >
                       {added ? <Check /> : <Plus />}
                     </button>
@@ -183,6 +314,7 @@ export function Finder({
 }
 
 export function Account({
+  children,
   close,
   user,
   recovery = false,
@@ -190,6 +322,7 @@ export function Account({
 }: {
   close: () => void;
   user?: string;
+  children?: React.ReactNode;
   recovery?: boolean;
   initialMode?: "Sign in" | "Create account";
 }) {
@@ -315,6 +448,7 @@ export function Account({
           </div>
         </form>
       )}
+      {children}
       {user && !recovery && (
         <small className="mt-5 block border-t border-[var(--border)] pt-3">
           <a

@@ -10,12 +10,19 @@ import {
   search,
   instruments,
 } from "../../../lib/broker";
+import { filters } from "../../../lib/directory";
 import { marketFailure } from "../../../lib/xts-response";
 import { database } from "../../../lib/cache";
-import { starterSymbols, intervals, type Interval } from "../../../lib/market";
+import {
+  starterSymbols,
+  intervals,
+  exchanges,
+  type ExchangeFilter,
+  type Interval,
+} from "../../../lib/market";
 
 export const runtime = "nodejs";
-const validKey = /^(NSECM|NSEFO|MCXFO)-\d{1,12}$/;
+const validKey = /^(NSECM|NSEFO|BSECM|BSEFO|MCXFO|NSECO)-\d{1,12}$/;
 export async function GET(req: NextRequest) {
   const query = req.nextUrl.searchParams;
   const action = query.get("action");
@@ -50,7 +57,7 @@ export async function GET(req: NextRequest) {
       const stocks = await instruments("NSECM");
       return reply(
         starterSymbols
-          .map((s) => stocks.find((i) => i.symbol === s))
+          .map((s) => stocks.find((i) => i.kind === "EQ" && i.symbol === s))
           .filter(Boolean),
       );
     }
@@ -59,7 +66,10 @@ export async function GET(req: NextRequest) {
       const segment = query.get("segment");
       const symbols = new Set(query.get("symbols")?.split(",").filter(Boolean));
       if (
-        (segment !== "NSEFO" && segment !== "MCXFO") ||
+        (segment !== "NSECO" &&
+          segment !== "NSEFO" &&
+          segment !== "BSEFO" &&
+          segment !== "MCXFO") ||
         !symbols.size ||
         symbols.size > 50
       )
@@ -73,27 +83,68 @@ export async function GET(req: NextRequest) {
     }
     if (action === "search") {
       stage = "search";
-      const filter = query.get("filter") || "All";
-      const defaultQuery =
-        filter === "INDEX" ? "NIFTY" : filter === "MCX" ? "GOLD" : "RELIANCE";
-      const q = query.get("q")?.trim().slice(0, 64) || defaultQuery;
-      return reply(await search(q, filter));
+      const requested = query.get("filter") || "All";
+      const filter = requested === "MCX" ? "All" : requested;
+      const exchange =
+        requested === "MCX" ? "MCX" : query.get("exchange") || "All";
+      if (
+        !exchanges.some((value) => value === exchange) ||
+        !Object.hasOwn(filters, filter)
+      )
+        return reply({ error: "Invalid filter" }, 400);
+      const q = query.get("q")?.trim().slice(0, 64) || "";
+      const page = query.get("page");
+      if (page !== null && !/^[1-9]\d{0,5}$/.test(page))
+        return reply({ error: "Invalid page" }, 400);
+      const data = await search(
+        q,
+        filter,
+        exchange as ExchangeFilter,
+        Number(page ?? 1),
+      );
+      return reply(page === null ? data.items : data);
     }
     if (action === "chain") {
       stage = "chain";
       const segment = query.get("segment");
       const symbol = query.get("symbol")?.trim();
       if (
-        (segment !== "MCXFO" && segment !== "NSEFO") ||
+        (segment !== "MCXFO" &&
+          segment !== "NSECO" &&
+          segment !== "NSEFO" &&
+          segment !== "BSEFO") ||
         !symbol ||
         symbol.length > 64
       )
         return reply({ error: "Invalid underlying" }, 400);
-      return reply(await optionExpiries(segment, symbol));
+      const source = query.get("key") || undefined;
+      if (
+        source &&
+        (!validKey.test(source) ||
+          (!source.startsWith(segment + "-") &&
+            !(segment === "NSEFO" && source.startsWith("NSECM-")) &&
+            !(segment === "BSEFO" && source.startsWith("BSECM-"))))
+      )
+        return reply({ error: "Invalid source" }, 400);
+      return reply(await optionExpiries(segment, symbol, source));
     }
     const keys = (query.get("ids") ?? "").split(",");
     if (keys.length > 50 || !keys.every((k) => validKey.test(k)))
       return reply({ error: "Invalid instrument" }, 400);
+    if (action === "contracts") {
+      stage = "contracts";
+      if (!keys.every((key) => /^(NSE|BSE)FO-/.test(key)))
+        return reply({ error: "Equity or index derivatives required" }, 400);
+      const wanted = new Set(keys);
+      const sources = (["NSEFO", "BSEFO"] as const).filter((segment) =>
+        keys.some((key) => key.startsWith(segment + "-")),
+      );
+      return reply(
+        (await Promise.all(sources.map(instruments))).flatMap((items) =>
+          items.filter((item) => wanted.has(item.key)),
+        ),
+      );
+    }
     if (action === "quotes") {
       stage = "quotes";
       return reply(await quotes(keys));
@@ -104,7 +155,7 @@ export async function GET(req: NextRequest) {
       return reply(await optionHistory(keys, req.signal));
     }
     if (action === "oi" || action === "oi-snapshot") {
-      if (keys.some((key) => key.startsWith("NSECM-")))
+      if (keys.some((key) => key.includes("CM-")))
         return reply({ error: "Open interest requires derivatives" }, 400);
       stage = action;
       return reply(

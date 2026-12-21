@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { ChartColumn, RefreshCw } from "lucide-react";
 import { market } from "../lib/account";
 import {
+  derivativesFor,
+  commodity,
   money,
   nowIST,
   startDay,
@@ -16,10 +18,20 @@ import {
   type Expiry,
 } from "../lib/option-chain";
 import { useChain, useReference } from "./use-chain";
-import { InterestPlot, shortNumber } from "./oi-plot";
+import { InterestPlot } from "./oi-plot";
+import {
+  DisplayControls,
+  UnitsHelp,
+  type DisplayProps,
+} from "./display-controls";
+import { countIn, formatCount, validLot } from "../lib/display";
 import "./open-interest.css";
 
-type Props = { active: Instrument; quote?: Quote; onSearch: () => void };
+type Props = DisplayProps & {
+  active: Instrument;
+  quote?: Quote;
+  onSearch: () => void;
+};
 const dateLabel = (date: string) =>
   new Date(date).toLocaleDateString("en-GB", {
     day: "numeric",
@@ -30,18 +42,28 @@ const dateLabel = (date: string) =>
 const clock = (time: number) =>
   new Date(time * 1000).toISOString().slice(11, 16);
 
-export default function OpenInterestView({ active, quote, onSearch }: Props) {
+export default function OpenInterestView({
+  active,
+  quote,
+  onSearch,
+  display,
+  setDisplay,
+}: Props) {
   const [dates, setDates] = useState<Expiry[]>();
   const [expiry, setExpiry] = useState(active.expiry);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const segment = active.segment === "MCXFO" ? "MCXFO" : "NSEFO";
+  const segment = derivativesFor(active.segment);
   const today = startDay(nowIST());
   useEffect(() => {
     const abort = new AbortController();
     setFailed(false);
     setDates(undefined);
-    market<Expiry[]>("chain", { segment, symbol: active.symbol }, abort.signal)
+    market<Expiry[]>(
+      "chain",
+      { segment, symbol: active.symbol, key: active.key },
+      abort.signal,
+    )
       .then((data) => {
         if (!abort.signal.aborted) setDates(data);
       })
@@ -49,7 +71,7 @@ export default function OpenInterestView({ active, quote, onSearch }: Props) {
         if (!abort.signal.aborted) setFailed(true);
       });
     return () => abort.abort();
-  }, [active.symbol, segment, attempt, today]);
+  }, [active.symbol, active.key, segment, attempt, today]);
   const chain = dates?.find((d) => d.date === expiry) ?? dates?.[0];
   if (!chain || !dates)
     return (
@@ -76,7 +98,7 @@ export default function OpenInterestView({ active, quote, onSearch }: Props) {
     <section className="oi-workspace" aria-label="Open Interest">
       <ExpiryView
         key={chain.date}
-        {...{ active, quote, chain, dates, setExpiry }}
+        {...{ active, quote, chain, dates, setExpiry, display, setDisplay }}
       />
     </section>
   );
@@ -88,11 +110,14 @@ function ExpiryView({
   chain,
   dates,
   setExpiry,
-}: Pick<Props, "active" | "quote"> & {
-  chain: Expiry;
-  dates: Expiry[];
-  setExpiry: (date: string) => void;
-}) {
+  display,
+  setDisplay,
+}: Pick<Props, "active" | "quote"> &
+  DisplayProps & {
+    chain: Expiry;
+    dates: Expiry[];
+    setExpiry: (date: string) => void;
+  }) {
   const [range, setRange] = useState(10);
   const [period, setPeriod] = useState(0);
   const [selection, setSelection] = useState<{
@@ -101,7 +126,7 @@ function ExpiryView({
   }>();
   const replay = selection?.time;
   const [showPCR, setShowPCR] = useState(false);
-  const mcx = active.segment === "MCXFO";
+  const inLots = commodity(active.segment);
   const refIds = [chain.spot, chain.future]
     .filter((id) => id && id !== active.key)
     .join(",");
@@ -116,7 +141,11 @@ function ExpiryView({
     future = price(chain.future);
   const refKey = (spot ? chain.spot : chain.future) ?? "";
   const refPrice = spot ?? future;
-  const label = spot ? "Spot" : "Future";
+  const label = spot
+    ? "Spot"
+    : active.segment === "NSECO" && chain.futureExpiry
+      ? "Ref. future " + dateLabel(chain.futureExpiry)
+      : "Future";
   const { strikes } = chain;
   const centerPrice = selection?.price ?? refPrice;
   const center = centerPrice
@@ -146,9 +175,9 @@ function ExpiryView({
   );
   const now = nowIST(),
     day = startDay(now);
-  const start = day + (mcx ? 32400 : 33300);
+  const start = day + (inLots ? 32400 : 33300);
   const latest = Math.min(
-    day + (mcx ? 86040 : 55740),
+    day + (inLots ? 86040 : 55740),
     Math.floor(now / 60) * 60,
   );
   const end = replay ?? latest;
@@ -161,6 +190,23 @@ function ExpiryView({
     replay,
   );
   const { calls, puts, ratio } = totals(rows);
+  const index = active.kind === "INDEX" || !!chain.indexDerivative;
+  const lotSize = validLot(chain.lotSize) ? chain.lotSize : undefined;
+  const fixedUnit = inLots ? "Lots" : !lotSize ? "Qty" : undefined;
+  const unit = fixedUnit ?? display.unit;
+  const count = (value: number | undefined, side: "call" | "put") => {
+    if (
+      rows.some((row) => countIn(row[side].oi, unit, lotSize, inLots) == null)
+    )
+      return "—";
+    return formatCount(countIn(value, unit, lotSize, inLots), display.format);
+  };
+  const windowLabel = period
+    ? period < 60
+      ? period + " min"
+      : period / 60 + " hr"
+    : "Full day";
+  const rangeLabel = range ? "ATM ±" + range : "All strikes";
   const marker =
     replay == null ? refPrice : minuteAt(feed.history[refKey], replay)?.[1];
   const atm = marker ? strikes[nearest(strikes, marker)].strike : undefined;
@@ -223,7 +269,7 @@ function ExpiryView({
             ))}
           </select>
         </label>
-        <div className="spacer" />
+        <DisplayControls {...{ display, setDisplay, fixedUnit }} />
         <label className="oi-toggle">
           <input
             type="checkbox"
@@ -232,6 +278,7 @@ function ExpiryView({
           />
           PCR line
         </label>
+        <UnitsHelp {...{ inLots, lotSize }} />
       </div>
       {!refPrice && range ? (
         <div className="empty oi-empty">
@@ -245,24 +292,33 @@ function ExpiryView({
       ) : (
         <>
           <div className="oi-summary">
+            {inLots ? (
+              <span>
+                OI unit <b>Trading lots</b>
+              </span>
+            ) : (
+              <span>
+                Lot size <b>{lotSize?.toLocaleString("en-IN") ?? "—"}</b>
+              </span>
+            )}
             <span className="oi-call">
-              Call OI <b>{shortNumber(calls)}</b>
+              Call OI ({unit}) <b>{count(calls, "call")}</b>
             </span>
             <span className="oi-put">
-              Put OI <b>{shortNumber(puts)}</b>
+              Put OI ({unit}) <b>{count(puts, "put")}</b>
             </span>
             <span title="Total put OI divided by total call OI across the displayed strikes">
-              Range PCR <b>{ratio?.toFixed(2) ?? "—"}</b>
+              PCR · {rangeLabel} <b>{ratio?.toFixed(2) ?? "—"}</b>
             </span>
             <div className="spacer" />
             {marker != null && (
               <span>
-                {label} <b>{money(marker)}</b>
+                {label} ({index ? "pts" : "₹"}) <b>{money(marker)}</b>
               </span>
             )}
             {spot && future && replay == null && (
               <span title={chain.futureExpiry && dateLabel(chain.futureExpiry)}>
-                Future <b>{money(future)}</b>
+                Future ({index ? "pts" : "₹"}) <b>{money(future)}</b>
               </span>
             )}
             {atm != null && (
@@ -270,6 +326,33 @@ function ExpiryView({
                 ATM <b>{atm.toLocaleString("en-IN")}</b>
               </span>
             )}
+          </div>
+          <div className="oi-options">
+            <div role="group" aria-label="Show OI change as">
+              <button
+                aria-pressed={!display.percentChange}
+                onClick={() => setDisplay({ ...display, percentChange: false })}
+              >
+                Change ({unit})
+              </button>
+              <button
+                aria-pressed={display.percentChange}
+                onClick={() => setDisplay({ ...display, percentChange: true })}
+              >
+                Change (%)
+              </button>
+            </div>
+            <div role="group" aria-label="Quick change windows">
+              {[5, 15, 30, 60, 0].map((n) => (
+                <button
+                  key={n}
+                  aria-pressed={period === n}
+                  onClick={() => setPeriod(n)}
+                >
+                  {n === 0 ? "Day" : n === 60 ? "1h" : n + "m"}
+                </button>
+              ))}
+            </div>
           </div>
           {missing && replay == null ? (
             <div className="empty oi-empty" role="status">
@@ -282,7 +365,18 @@ function ExpiryView({
             </div>
           ) : (
             <InterestPlot
-              {...{ rows, marker, atm, showPCR }}
+              {...{
+                rows,
+                marker,
+                atm,
+                showPCR,
+                display,
+                unit,
+                lotSize,
+                inLots,
+                index,
+                windowLabel,
+              }}
               loading={feed.remaining > 0 && !feed.historyError}
             />
           )}

@@ -1,3 +1,5 @@
+import type { DisplaySettings } from "./display";
+
 export const starterSymbols = [
   "RELIANCE",
   "TCS",
@@ -10,19 +12,68 @@ export const starterSymbols = [
   "AXISBANK",
   "ITC",
 ];
-export type Segment = "NSECM" | "NSEFO" | "MCXFO";
-export type Kind = "EQ" | "FUT" | "CE" | "PE" | "INDEX";
+export type CashSegment = "NSECM" | "BSECM";
+export type DerivativeSegment = "NSEFO" | "BSEFO" | "MCXFO" | "NSECO";
+export type Segment = CashSegment | DerivativeSegment;
+export const exchanges = ["All", "NSE", "BSE", "MCX"] as const;
+export type ExchangeFilter = (typeof exchanges)[number];
+export function exchangeOf(segment: Segment) {
+  return segment === "NSECO" ? "NSE COM" : segment.slice(0, 3);
+}
+export function derivativesFor(segment: Segment): DerivativeSegment {
+  return segment === "NSECM"
+    ? "NSEFO"
+    : segment === "BSECM"
+      ? "BSEFO"
+      : segment;
+}
+export type Kind =
+  | "EQ"
+  | "FUT"
+  | "CE"
+  | "PE"
+  | "INDEX"
+  | "SME"
+  | "BE"
+  | "BZ"
+  | "IT"
+  | "PP"
+  | "REIT"
+  | "InvIT"
+  | "SGB";
+export function commodity(segment: Segment) {
+  return segment === "MCXFO" || segment === "NSECO";
+}
+export function segmentOf(key: string) {
+  return key.split("-")[0] as Segment;
+}
+export function quoteTime(timestamp: number) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return 0;
+  // MCX index messages use Unix nanoseconds in UTC. Other XTS values are IST wall time.
+  if (timestamp >= 1e18) return Math.floor(timestamp / 1e9) + 19800;
+  if (timestamp >= 1e10) return 0;
+  return timestamp < 1600000000 ? timestamp + 315532800 : timestamp;
+}
+export type SearchPage = {
+  items: Instrument[];
+  page: number;
+  pages: number;
+  total: number;
+  partial: boolean;
+};
 export type Instrument = {
   key: string;
   symbol: string;
   name: string;
   segment: Segment;
   kind: Kind;
+  series?: string;
   isin?: string;
   expiry?: string;
   strike?: number;
   instrumentType?: 1 | 2;
   lotSize?: number;
+  indexDerivative?: boolean;
   contractId?: string;
   underlyingId?: string;
   unavailable?: boolean;
@@ -61,6 +112,7 @@ export type Interval = keyof typeof intervals;
 export const ranges = ["Today", "1W", "1M", "3M", "6M", "1Y", "All"] as const;
 export type RangeName = (typeof ranges)[number];
 export type Workspace = {
+  display?: DisplaySettings;
   list: Instrument[];
   active: Instrument;
   interval: Interval;
@@ -91,7 +143,7 @@ export function applyQuote(
 ) {
   if (!q.updated || !tradingHours(segment, q.updated)) return bars;
   const step = intervals[interval];
-  const base = startDay(q.updated) + (segment === "MCXFO" ? 32400 : 33300);
+  const base = startDay(q.updated) + (commodity(segment) ? 32400 : 33300);
   const time =
     typeof step === "number"
       ? base + Math.floor((q.updated - base) / step) * step
@@ -139,7 +191,7 @@ export function tradingHours(segment: Segment, now = nowIST()) {
   return (
     weekday > 0 &&
     weekday < 6 &&
-    (segment === "MCXFO"
+    (commodity(segment)
       ? seconds >= 9 * 3600 && seconds < 23 * 3600 + 55 * 60
       : seconds >= 9 * 3600 + 900 && seconds < 15 * 3600 + 1800)
   );
@@ -153,7 +205,10 @@ export const signed = (n: number) => (n > 0 ? "+" : "") + n.toFixed(2);
 export const compact = (n: number) =>
   n.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 2 });
 export function description(item: Instrument) {
-  if (!item.expiry) return item.name;
+  if (!item.expiry)
+    return item.series && item.series !== "EQ" && item.series !== item.kind
+      ? item.series + " · " + item.name
+      : item.name;
   const expiry = new Date(item.expiry).toLocaleDateString("en-GB", {
     day: "numeric",
     month: "short",
