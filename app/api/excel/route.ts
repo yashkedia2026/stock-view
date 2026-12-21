@@ -1,6 +1,6 @@
 import { configured, excelQuotes, instruments } from "../../../lib/broker";
 import { cached } from "../../../lib/cache";
-import { XtsError } from "../../../lib/xts-response";
+import { marketFailure } from "../../../lib/xts-response";
 import {
   excelAuthorized,
   excelDirectory,
@@ -60,30 +60,11 @@ export async function GET(request: Request) {
     );
     return reply({ rows, next: page.next });
   } catch (error) {
-    const known = [
-      "Cache unavailable",
-      "Cache write failed",
-      "Market data busy",
-      "Session expired",
-      "Session expiry failed",
-      "Eureka login failed",
-      "No prices",
-      "Check Excel feed scope",
-    ];
-    const details =
-      error instanceof XtsError
-        ? {
-            endpoint: error.endpoint,
-            upstreamStatus: error.status,
-            reason: error.message,
-          }
-        : {
-            reason:
-              error instanceof Error && known.includes(error.message)
-                ? error.message
-                : "unexpected",
-          };
-    console.error("Excel feed unavailable", { stage, offset, ...details });
+    console.error("Excel feed unavailable", {
+      stage,
+      offset,
+      ...marketFailure(error),
+    });
     return reply(
       {
         error:

@@ -6,6 +6,7 @@ import {
   search,
   instruments,
 } from "../../../lib/broker";
+import { marketFailure } from "../../../lib/xts-response";
 import { database } from "../../../lib/cache";
 import { starterSymbols, intervals, type Interval } from "../../../lib/market";
 
@@ -29,7 +30,11 @@ export async function GET(req: NextRequest) {
       market: configured && Boolean(database || local),
       local: local && !database,
     });
-  if (!configured) return reply({ error: "Broker unavailable" }, 503);
+  if (!configured) {
+    console.error("Market unavailable", { stage: "broker-config" });
+    return reply({ error: "Broker unavailable" }, 503);
+  }
+  let stage = "user-auth";
   try {
     if (database) {
       const token = req.headers.get("authorization")?.replace(/^Bearer /, "");
@@ -37,6 +42,7 @@ export async function GET(req: NextRequest) {
         return reply({ error: "Sign in required" }, 401);
     } else if (!local) return reply({ error: "Authentication required" }, 403);
     if (action === "initial") {
+      stage = "initial";
       const stocks = await instruments("NSECM");
       return reply(
         starterSymbols
@@ -45,6 +51,7 @@ export async function GET(req: NextRequest) {
       );
     }
     if (action === "futures") {
+      stage = "futures";
       const segment = query.get("segment");
       const symbols = new Set(query.get("symbols")?.split(",").filter(Boolean));
       if (
@@ -61,6 +68,7 @@ export async function GET(req: NextRequest) {
       );
     }
     if (action === "search") {
+      stage = "search";
       const filter = query.get("filter") || "All";
       const defaultQuery =
         filter === "INDEX" ? "NIFTY" : filter === "MCX" ? "GOLD" : "RELIANCE";
@@ -70,12 +78,18 @@ export async function GET(req: NextRequest) {
     const keys = (query.get("ids") ?? "").split(",");
     if (keys.length > 50 || !keys.every((k) => validKey.test(k)))
       return reply({ error: "Invalid instrument" }, 400);
-    if (action === "quotes") return reply(await quotes(keys));
+    if (action === "quotes") {
+      stage = "quotes";
+      return reply(await quotes(keys));
+    }
     const interval = query.get("interval") || "";
-    if (action === "candles" && Object.hasOwn(intervals, interval))
+    if (action === "candles" && Object.hasOwn(intervals, interval)) {
+      stage = "candles";
       return reply(await candles(keys[0], interval as Interval));
+    }
     return reply({ error: "Unknown request" }, 400);
-  } catch {
+  } catch (error) {
+    console.error("Market unavailable", { stage, ...marketFailure(error) });
     return reply({ error: "Eureka is unavailable. Try again shortly." }, 503);
   }
 }

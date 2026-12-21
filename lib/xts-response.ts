@@ -1,4 +1,11 @@
 // Keep upstream bodies and credentials out of client errors and server logs.
+export function xtsCredential(value?: string) {
+  const input = value?.trim() ?? "";
+  // A copied .env assignment can retain its literal quotes in a hosting UI.
+  // Keep embedded # characters and punctuation intact.
+  return input.replace(/^(['"])(.*)\1$/, "$2").trim();
+}
+
 export class XtsError extends Error {
   readonly endpoint: string;
   readonly status: number;
@@ -7,6 +14,46 @@ export class XtsError extends Error {
     this.endpoint = endpoint;
     this.status = status;
   }
+}
+
+export function marketFailure(error: unknown) {
+  if (error instanceof XtsError)
+    return {
+      endpoint: error.endpoint,
+      upstreamStatus: error.status,
+      reason: error.message,
+    };
+  const known = [
+    "Cache unavailable",
+    "Cache write failed",
+    "Market data busy",
+    "Session expired",
+    "Session expiry failed",
+    "Eureka login failed",
+    "No prices",
+    "Check Excel feed scope",
+  ];
+  return {
+    reason:
+      error instanceof Error && known.includes(error.message)
+        ? error.message
+        : "unexpected",
+  };
+}
+
+function loginFailure(description: string) {
+  // Use fixed categories only. A broker response may echo submitted values.
+  if (/rate limit|too many|maximum.*login/i.test(description))
+    return "rate-limited";
+  if (/\bip\b|whitelist|allowlist/i.test(description))
+    return "login-network-policy";
+  if (/app[ _-]?key|secret|credentials?/i.test(description))
+    return "login-credentials";
+  if (/already logged|active session|multiple session/i.test(description))
+    return "login-session-conflict";
+  if (/disabled|blocked|deactivated/i.test(description))
+    return "login-disabled";
+  return "rejected";
 }
 
 export async function xtsResult(response: Response, endpoint: string) {
@@ -29,7 +76,11 @@ export async function xtsResult(response: Response, endpoint: string) {
       )
     )
       return null;
-    throw new XtsError(endpoint, status, "rejected");
+    throw new XtsError(
+      endpoint,
+      status,
+      login ? loginFailure(reason) : "rejected",
+    );
   }
   return data.result;
 }

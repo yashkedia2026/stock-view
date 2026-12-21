@@ -1,6 +1,6 @@
 import { parseDerivative } from "./contracts";
 import { cached, invalidateToken } from "./cache";
-import { XtsError, xtsResult } from "./xts-response";
+import { XtsError, xtsCredential, xtsResult } from "./xts-response";
 import {
   aggregate,
   day,
@@ -17,9 +17,9 @@ import {
 
 const codes = { NSECM: 1, NSEFO: 2, MCXFO: 51 };
 const base = "https://algo.eurekasecurities.net/apimarketdata";
-export const configured = Boolean(
-  process.env.XTS_APP_KEY && process.env.XTS_SECRET_KEY,
-);
+const appKey = xtsCredential(process.env.XTS_APP_KEY);
+const secretKey = xtsCredential(process.env.XTS_SECRET_KEY);
+export const configured = Boolean(appKey && secretKey);
 type Params = Record<string, string | number>;
 async function call(path: string, params: object, token?: string) {
   const get = path === "instruments/ohlc";
@@ -45,15 +45,29 @@ async function call(path: string, params: object, token?: string) {
   });
   return xtsResult(response, path);
 }
+// Only pause new login attempts from this worker. A valid shared session
+// created elsewhere must remain usable immediately.
+let retryLoginAt = 0;
 async function session(): Promise<string> {
   return cached(
     "xts-session",
     23 * 3600,
     async () => {
+      if (Date.now() < retryLoginAt) {
+        throw new XtsError("auth/login", 0, "login-cooldown");
+      }
       const result = await call("auth/login", {
-        appKey: process.env.XTS_APP_KEY,
-        secretKey: process.env.XTS_SECRET_KEY,
+        appKey,
+        secretKey,
         source: "WEBAPI",
+      }).catch((error) => {
+        if (
+          error instanceof XtsError &&
+          error.status >= 400 &&
+          error.status < 500
+        )
+          retryLoginAt = Date.now() + 30_000;
+        throw error;
       });
       if (!result?.token) throw Error("Eureka login failed");
       return String(result.token);
