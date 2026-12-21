@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { restoreFutures } from "../lib/contracts";
 import { supabase, market } from "../lib/account";
+import { hasOpenInterest, type InterestMap } from "../lib/open-interest";
 import {
   expired,
   applyQuote,
@@ -107,17 +108,66 @@ export function useWorkspace(user: User | null) {
   };
 }
 
-export function usePrices(state: Workspace) {
+function instrumentIds(items: Instrument[]) {
+  return [...new Set(items.map((item) => item.key))].sort().join(",");
+}
+
+// Poll separately so a slow or unavailable OI feed never holds up prices.
+function useOpenInterest(ids: string) {
+  const [interest, setInterest] = useState<InterestMap>({});
+  useEffect(() => {
+    if (!ids) {
+      setInterest({});
+      return;
+    }
+    const keys = ids.split(",");
+    const controller = new AbortController();
+    const { signal } = controller;
+    let loading = false;
+    async function refresh() {
+      if (document.hidden || loading) return;
+      loading = true;
+      try {
+        const next = await market<InterestMap>(
+          "oi",
+          { ids },
+          AbortSignal.any([signal, AbortSignal.timeout(18000)]),
+        );
+        if (!signal.aborted) setInterest(next);
+      } catch {
+        if (!signal.aborted) setInterest({});
+      } finally {
+        loading = false;
+      }
+    }
+    refresh();
+    const timer = setInterval(() => {
+      if (
+        keys.some((key) =>
+          tradingHours(key.startsWith("MCX") ? "MCXFO" : "NSEFO"),
+        )
+      )
+        refresh();
+    }, 30000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ids]);
+  return interest;
+}
+
+export function usePrices(state: Workspace, showChart = true) {
   const { active, interval, list } = state;
-  const ids = [
-    ...new Set(
-      [active, ...list]
-        .filter((item) => !item.unavailable && !expired(item))
-        .map((item) => item.key),
-    ),
-  ]
-    .sort()
-    .join(",");
+  const items = [active, ...list].filter(
+    (item) => !item.unavailable && !expired(item),
+  );
+  const ids = instrumentIds(items);
+  const interest = useOpenInterest(
+    instrumentIds(items.filter(hasOpenInterest)),
+  );
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [poll, setPoll] = useState({
     pending: false,
@@ -217,6 +267,7 @@ export function usePrices(state: Workspace) {
     });
   }, [freshQuote, id, interval, active.segment]);
   useEffect(() => {
+    if (!showChart) return;
     if (active.unavailable || expired(active)) {
       setChart({ id, bars: [], error: false });
       return;
@@ -254,13 +305,17 @@ export function usePrices(state: Workspace) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [active.key, interval, id, active]);
+  }, [active.key, interval, id, active, showChart]);
   return {
+    interest,
     quotes,
     quote: q,
     bars: chart?.id === id ? chart.bars : undefined,
     open,
     poll,
-    delayed: poll.failed || Boolean(chart?.id === id && chart.error) || stale,
+    delayed:
+      poll.failed ||
+      Boolean(showChart && chart?.id === id && chart.error) ||
+      stale,
   };
 }

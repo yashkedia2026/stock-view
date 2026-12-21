@@ -22,7 +22,16 @@ export function parseDerivative(
   if (position < 0) return;
   const expiry = fields[position].slice(0, 10);
   if (expiry < today) return;
-  const contract = { key: segment + "-" + id, symbol, segment, name, expiry };
+  const contract = {
+    key: segment + "-" + id,
+    symbol,
+    segment,
+    name,
+    expiry,
+    contractId: fields[7],
+    underlyingId: fields[14],
+    lotSize: Number(fields[12]) > 0 ? Number(fields[12]) : undefined,
+  };
   if (future) return { ...contract, kind: "FUT", instrumentType: 1 };
 
   const side = fields[position + 2];

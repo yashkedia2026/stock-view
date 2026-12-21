@@ -1,0 +1,261 @@
+<section id="sv-chain" aria-label="StockView option open interest preview">
+  <header>
+    <svg width="25" height="25" viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" fill="#516aff" rx="11"/>
+      <path d="M7 23l8-8 7 7 11-12M7 31l8-8 7 7 11-12" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <strong>StockView</strong><span class="sv-path">/</span> OI Charts
+    <span class="sv-demo">Sample data</span>
+  </header>
+  <div class="sv-main">
+    <div class="sv-controls">
+      <label>Underlying<select id="sv-symbol"><option>NIFTY</option><option>RELIANCE</option></select></label>
+      <label>Expiry<select id="sv-expiry"></select></label>
+      <label>Strikes<select id="sv-width"><option value="5">ATM ± 5</option><option value="10">ATM ± 10</option><option value="15">ATM ± 15</option><option value="20">ATM ± 20</option><option value="25">All strikes</option></select></label>
+      <label>OI change<select id="sv-period" aria-label="Change since">
+        <option value="3">Last 3 min</option>
+        <option value="5">Last 5 min</option><option value="10">Last 10 min</option>
+        <option value="15">Last 15 min</option><option value="30">Last 30 min</option>
+        <option value="60">Last hour</option><option value="120">Last 2 hours</option>
+        <option value="180">Last 3 hours</option><option value="375">Full day</option>
+      </select></label>
+    </div>
+    <div class="sv-modes">
+      <span>Spot <b id="sv-spot"></b></span>
+      <span>Futures <b id="sv-future"></b></span>
+      <span>Lot size <b id="sv-lot"></b></span>
+      <span>Range PCR <b id="sv-pcr"></b></span>
+    </div>
+    <div class="sv-replay">
+      <button type="button" id="sv-back" aria-label="Back one minute">‹</button>
+      <input type="range" id="sv-time" min="0" max="375" value="133" aria-label="Sample snapshot time in IST">
+      <button type="button" id="sv-forward" aria-label="Forward one minute">›</button>
+      <output id="sv-stamp" for="sv-time"></output>
+    </div>
+    <div class="sv-summary" aria-live="polite">
+      <span><i class="sv-call"></i><span id="sv-cl">Call OI</span> <b id="sv-c"></b></span>
+      <span><i class="sv-put"></i><span id="sv-pl">Put OI</span> <b id="sv-p"></b></span>
+      <label id="sv-ratio"><input type="checkbox" id="sv-line" checked> Strike PCR</label>
+    </div>
+    <div id="sv-figure">
+      <svg id="sv-graph" role="img" aria-label="Open interest, change and price by strike"></svg>
+    </div>
+    <div class="sv-readout">
+      <div class="sv-pinned">
+        <label>Strike<select id="sv-pick" aria-label="Inspect strike"></select></label>
+        <span>Strike PCR <b id="sv-strike-ratio"></b></span>
+      </div>
+      <table aria-label="Selected strike">
+        <thead><tr><th>Option</th><th>OI (lots)</th><th>Change</th><th>LTP</th></tr></thead>
+        <tbody id="sv-values"></tbody>
+      </table>
+    </div>
+    <footer><span id="sv-scope"></span><span>Sample session · IST</span></footer>
+  </div>
+</section>
+<style>
+#sv-chain{
+  --sv-bg:light-dark(#fff,#11151e);--sv-top:light-dark(#f7f9fc,#151a25);
+  --sv-ink:light-dark(#162038,#f0f4fc);--sv-sub:light-dark(#536177,#a1aec3);
+  --sv-line:light-dark(#dfe5ef,#293344);--sv-accent:light-dark(#405ce0,#a4b4ff);
+  --sv-tint:light-dark(#e9eeff,#202b48);--sv-call:light-dark(#00864c,#38d38a);--sv-put:light-dark(#d53a4b,#ff6974);
+  --sv-ratio:light-dark(#865200,#ffc16b);
+  font:13px/1.4 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--sv-ink);
+  background:var(--sv-bg);border:1px solid var(--sv-line);border-radius:14px;container-type:inline-size;
+}
+#sv-chain *{box-sizing:border-box}
+#sv-chain [hidden]{display:none}
+#sv-chain header,#sv-chain .sv-modes,#sv-chain .sv-summary,#sv-chain .sv-readout,#sv-chain footer{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap
+}
+#sv-chain header{background:var(--sv-top);padding:15px 18px;border-radius:14px 14px 0 0;border-bottom:1px solid var(--sv-line);font-weight:550}
+#sv-chain header strong{font-size:17px;letter-spacing:-.7px}
+#sv-chain .sv-path{color:var(--sv-sub);font-weight:400}
+#sv-chain .sv-demo{color:var(--sv-accent);background:var(--sv-tint);font-size:11px;border-radius:6px;padding:4px 8px}
+#sv-chain .sv-main{padding:16px 18px 12px}
+#sv-chain .sv-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+#sv-chain label,#sv-chain footer,#sv-chain #sv-stamp{color:var(--sv-sub);font-size:12px}
+#sv-chain select,#sv-chain button{font-family:inherit;font-weight:500;font-size:13px;cursor:pointer;color:var(--sv-ink)}
+#sv-chain select{appearance:auto;width:100%;display:block;margin-top:5px;border:1px solid var(--sv-line);background:var(--sv-top);border-radius:7px;height:36px;padding:0 8px}
+#sv-chain .sv-modes{margin-top:14px;justify-content:space-between;color:var(--sv-sub);font-size:12px}
+#sv-chain b{font-weight:600;color:var(--sv-ink)}
+#sv-chain .sv-replay{display:flex;align-items:center;gap:8px;padding:7px 0 10px;margin-bottom:10px;border-bottom:1px solid var(--sv-line)}
+#sv-chain #sv-time{flex:1;min-width:0;accent-color:#586eee}
+#sv-chain #sv-stamp{color:var(--sv-accent);font-weight:600}
+#sv-chain button{background:var(--sv-top);border:1px solid var(--sv-line);width:31px;height:31px;font-size:19px;border-radius:7px;color:var(--sv-sub)}
+#sv-chain button:disabled{opacity:.4}
+#sv-chain .sv-summary{gap:8px 20px;color:var(--sv-sub);font-size:12px}
+#sv-chain .sv-summary>span{display:flex;gap:6px;align-items:center}
+#sv-chain .sv-summary b{font-weight:600;font-size:14px;color:var(--sv-ink)}
+#sv-chain i{width:9px;height:9px;display:inline-block;border-radius:2px}
+#sv-chain .sv-put{background:var(--sv-put)}
+#sv-chain .sv-call{background:var(--sv-call)}
+#sv-chain #sv-ratio{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--sv-ratio);cursor:pointer}
+#sv-chain #sv-line{accent-color:var(--sv-ratio)}
+#sv-chain #sv-graph{display:block;width:100%;height:440px;touch-action:pan-y;cursor:crosshair}
+#sv-chain .sv-readout{background:var(--sv-top);padding:10px 14px;border-radius:9px;gap:8px 20px}
+#sv-chain .sv-pinned{display:grid;gap:6px;font-size:12px;color:var(--sv-sub)}
+#sv-chain table{flex:1;border-collapse:collapse;font-size:12px;text-align:right}
+#sv-chain th,#sv-chain td{padding:3px 0;text-align:right;white-space:nowrap}
+#sv-chain th{font-weight:450;color:var(--sv-sub)}
+#sv-chain th:first-child,#sv-chain td:first-child{text-align:left}
+#sv-chain td i{margin-right:4px}
+#sv-chain .sv-readout label{display:flex;gap:9px;align-items:center}
+#sv-chain #sv-pick{width:auto;margin:0;background:var(--sv-bg)}
+#sv-chain footer{justify-content:space-between;margin-top:12px;font-size:11px}
+@container(max-width:590px){
+  #sv-chain .sv-main{padding:12px 10px}
+  #sv-chain header{padding:12px 10px;gap:7px}
+  #sv-chain .sv-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #sv-chain .sv-readout{padding:8px;gap:7px}
+  #sv-chain .sv-pinned{display:flex;align-items:center;justify-content:space-between;width:100%}
+  #sv-chain table{flex-basis:100%;font-size:11px}
+  #sv-chain #sv-ratio{margin-left:0}
+  #sv-chain #sv-stamp{margin-left:0}
+  #sv-chain .sv-modes{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0 0}
+  #sv-chain .sv-summary{gap:5px 13px}
+  #sv-chain button{padding:7px}
+  #sv-chain #sv-graph{height:390px}
+}
+@media(pointer:coarse){#sv-chain select,#sv-chain button,#sv-chain #sv-ratio,#sv-chain #sv-time{min-height:44px}#sv-chain button{width:44px}}
+</style>
+<script>
+(()=>{
+const root=document.getElementById("sv-chain"), el=id=>root.querySelector("#sv-"+id);
+const graph=el("graph"),fmt=n=>n.toLocaleString("en-IN");
+const configs={
+  RELIANCE:{atm:1240,spot:1238.60,step:10,dates:["29 Dec 2026","25 Jan 2027"],lots:500,scale:0.025},
+  NIFTY:{atm:25600,spot:25602.55,step:50,dates:["22 Dec 2026","29 Dec 2026"],lots:65,scale:1}
+};
+const signed=n=>(n<0?"−":n>0?"+":"")+fmt(Math.abs(n));
+const short=n=>n===0?"0":Math.abs(n)<1000?String(n):Number((n/1000).toFixed(1))+"K";
+const rupees=n=>"₹"+n.toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+const clock=t=>[Math.floor((555+t)/60),(555+t)%60].map(n=>String(n).padStart(2,"0")).join(":");
+let state,rows=[],first=0,pitch=1;
+function save(){
+  window.openai?.setWidgetState?.({modelContent:{...state},privateContent:null})?.catch(()=>{});
+}
+function restore(saved){
+  const v=saved?.modelContent||{};
+  state={symbol:Object.hasOwn(configs,v.symbol)?v.symbol:"NIFTY",expiry:v.expiry===1?1:0,
+    span:[5,10,15,20,25].includes(v.span)?v.span:10,period:[3,5,10,15,30,60,120,180].includes(v.period)?v.period:375,
+    time:Number.isInteger(v.time)&&v.time>=0&&v.time<=375?v.time:133,
+    line:v.line!==false,pick:Number.isInteger(v.pick)?v.pick:4};
+  render();
+}
+// Illustrative session. The reference strike uses the values shown in the example.
+function sample(cfg,k,t){
+  const step=cfg.step,scale=cfg.scale*(state.expiry ? .44:1),d=t-133;
+  const spot=cfg.spot+step*.17*(Math.sin(d/32)+Math.sin(d/18));
+  const future=spot+step*(cfg===configs.NIFTY ? .809:.33);
+  const strike=cfg.atm+k*step;
+  const ref=cfg===configs.NIFTY&&state.expiry===0&&k===4;
+  function lots(call){
+    const a=call?k:-k;
+    const profile=(3000+210000*Math.exp(-Math.abs(a-1.5)/6))*(a<0 ? .38:1)*(a%5===0?1.8:1);
+    const peak=ref?(call?295264:65194):profile*(1+.22*Math.cos(a*2+state.expiry));
+    const change=ref?(call?159296:-28558):peak*(.08+.42*Math.sin(a*1.8+(call?1:3)));
+    const wave=.07*peak*Math.sin(d/12)*Math.sin(Math.PI*t/133);
+    return Math.round(scale*Math.max(10,peak+change*Math.min(1,d/133)+wave));
+  }
+  const extrinsic=(cfg===configs.NIFTY?79:13)*(state.expiry?1.5:1)*Math.exp(-Math.abs(k)/3.8)*(1-.001*d);
+  return {strike,spot,future,c:lots(true),p:lots(false),
+    lc:ref&&t===133?24.95:Math.max(0,future-strike)+extrinsic,
+    lp:ref&&t===133?208.60:Math.max(0,strike-future)+extrinsic};
+}
+function render(){
+  const cfg=configs[state.symbol],s=state.span,t=state.time,start=Math.max(0,t-state.period);
+  el("symbol").value=state.symbol;
+  el("expiry").replaceChildren(...cfg.dates.map((d,i)=>new Option(d,String(i))));
+  el("expiry").value=String(state.expiry);el("width").value=String(s);
+  el("period").value=String(state.period);el("line").checked=state.line;
+  el("time").value=String(t);el("time").setAttribute("aria-valuetext",clock(t)+" IST");
+  el("back").disabled=t===0;el("forward").disabled=t===375;
+  el("stamp").textContent=clock(t)+" IST";
+  el("scope").textContent=(2*s+1)+" strikes · "+(s===25?"Full sample chain":"Selected range");
+  rows=[];
+  for(let k=-s;k<=s;k++){
+    const now=sample(cfg,k,t),before=sample(cfg,k,start);
+    rows.push({...now,k,dc:now.c-before.c,dp:now.p-before.p,pcr:now.p/now.c});
+  }
+  const sum=field=>rows.reduce((n,r)=>n+r[field],0);
+  el("spot").textContent=rupees(rows[s].spot);
+  el("future").textContent=rupees(rows[s].future);
+  el("lot").textContent=cfg.lots;
+  el("p").textContent=short(sum("p"));el("c").textContent=short(sum("c"));
+  el("pcr").textContent=(sum("p")/sum("c")).toFixed(2);
+  el("pick").replaceChildren(...rows.map(r=>new Option(fmt(r.strike),String(r.k))));
+  state.pick=Math.min(s,Math.max(-s,state.pick));
+  draw();
+}
+function inspect(k){
+  const r=rows.find(x=>x.k===k);if(!r)return;
+  el("pick").value=String(k);
+  el("strike-ratio").textContent=r.pcr.toFixed(2);
+  el("values").innerHTML=["c","p"].map(key=>'<tr><td><i class="sv-'+(key==="p"?"put":"call")+'"></i>'+(key==="p"?"Put":"Call")+'</td><td>'+fmt(r[key])+'</td><td>'+signed(r["d"+key])+'</td><td>'+rupees(r["l"+key])+'</td></tr>').join("");
+  const mark=el("mark");if(mark)mark.setAttribute("x",String(first+(k+state.span)*pitch));
+}
+function draw(){
+  const w=graph.clientWidth,h=graph.clientHeight;if(!w||!rows.length)return;
+  const cfg=configs[state.symbol],top=38,bottom=h-30,right=w-(state.line?32:5);
+  first=47;pitch=(right-first)/rows.length;
+  const x=i=>first+pitch*(i+.5),atm=x(state.span),spot=atm+pitch*(rows[state.span].spot-cfg.atm)/cfg.step;
+  const label=(left,t,str,anchor="middle",tone="sub")=>'<text x="'+left+'" y="'+t+'" text-anchor="'+anchor+'" font-size="11" fill="var(--sv-'+tone+')">'+str+'</text>';
+  let svg='<rect id="sv-mark" y="'+top+'" width="'+pitch+'" height="'+(bottom-top)+'" fill="var(--sv-tint)" rx="3"/>';
+  const bw=Math.min(23,pitch*.37),gap=Math.min(1.6,pitch*.055);
+  function pane(prefix,title,a,b,count){
+    const values=rows.flatMap(r=>[r[prefix+"p"],r[prefix+"c"]]);
+    const hi=Math.max(1,...values),lo=Math.min(0,...values);
+    const unit=10**Math.floor(Math.log10((hi-lo)/count));
+    const step=[1,1.5,2,2.5,3,4,5,6,8,10].map(f=>unit*f).find(d=>d>=(hi-lo)/count)||10*unit;
+    const low=Math.floor(lo/step)*step,high=Math.ceil(hi/step)*step;
+    const y=n=>b-(b-a)*(n-low)/(high-low),zero=y(0);
+    svg+=label(first,a-10,title,"start","ink");
+    for(let n=low;n<=high;n+=step){
+      svg+='<path d="M'+first+' '+y(n)+' H'+right+'" stroke="var(--sv-'+(n===0?'sub':'line')+')"/>';
+      svg+=label(first-6,y(n)+4,short(n),"end");
+    }
+    rows.forEach((r,i)=>{
+      const center=x(i);
+      for(const side of ["c","p"]){
+        const v=r[prefix+side],at=Math.min(zero,y(v)),height=Math.abs(zero-y(v));
+        if(v!==0)svg+='<rect x="'+(side==="c"?center-bw-gap:center+gap)+'" y="'+at+'" width="'+bw+'" height="'+height+'" rx="'+Math.min(2,bw/4,height/2)+'" fill="var(--sv-'+(side==="p"?"put":"call")+')"/>';
+      }
+    });
+    if(prefix===""&&state.line){
+      const cap=Math.ceil(Math.max(...rows.map(r=>r.pcr))/2)*2;
+      const y2=n=>b-(b-a)*n/cap;
+      for(let i=0;i<=2;i++)svg+=label(right+5,y2(i*cap/2)+4,i*cap/2,"start","ratio");
+      const points=rows.map((r,i)=>x(i)+","+y2(r.pcr)).join(" ");
+      svg+='<polyline points="'+points+'" fill="none" stroke="var(--sv-ratio)" stroke-width="1.6"/>';
+      for(const [i,r] of rows.entries())svg+='<circle cx="'+x(i)+'" cy="'+y2(r.pcr)+'" r="'+Math.min(2.4,pitch*.18)+'" fill="var(--sv-ratio)"/>';
+    }
+  }
+  pane("","OI · lots",top,h*.42,3);
+  pane("d","Change · "+clock(Math.max(0,state.time-state.period))+" – "+clock(state.time),h*.42+34,h*.67,2);
+  pane("l","Option price · ₹",h*.67+34,bottom,2);
+  const tick=Math.ceil(48/pitch);
+  rows.forEach((r,i)=>{if(r.k%tick===0)svg+=label(x(i),bottom+20,fmt(r.strike),"middle",r.k===0?"accent":"sub")});
+  svg+='<path d="M'+spot+' '+top+' V'+bottom+'" stroke="var(--sv-accent)" stroke-dasharray="3 4"/>';
+  svg+=label(atm,14,"ATM "+fmt(cfg.atm),"middle","accent");
+  if(state.line)svg+=label(right,top-10,"PCR","end","ratio");
+  graph.innerHTML=svg;inspect(state.pick);
+}
+function hit(e){return Math.floor((e.clientX-graph.getBoundingClientRect().left-first)/pitch)-state.span}
+graph.onpointermove=e=>{if(e.pointerType==="mouse")inspect(hit(e))};
+graph.onpointerleave=()=>inspect(state.pick);
+graph.onclick=e=>{const k=hit(e);if(Math.abs(k)<=state.span){state.pick=k;inspect(k);save()}};
+el("pick").onchange=e=>{state.pick=Number(e.target.value);inspect(state.pick);save()};
+el("symbol").onchange=e=>{state.symbol=e.target.value;state.expiry=0;state.pick=0;render();save()};
+for(const [id,key] of [["width","span"],["expiry","expiry"],["period","period"]]){
+  el(id).onchange=e=>{state[key]=Number(e.target.value);render();save()};
+}
+el("line").onchange=e=>{state.line=e.target.checked;draw();save()};
+el("time").oninput=e=>{state.time=Number(e.target.value);render()};
+el("time").onchange=save;
+for(const id of ["back","forward"])el(id).onclick=()=>{state.time=Math.max(0,Math.min(375,state.time+(id==="back"?-1:1)));render();save()};
+restore(window.openai?.widgetState);
+window.addEventListener("openai:set_globals",e=>{if(e.detail?.globals&&"widgetState" in e.detail.globals)restore(e.detail.globals.widgetState)});
+new ResizeObserver(draw).observe(graph);
+})();
+</script>

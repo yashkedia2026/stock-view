@@ -22,6 +22,9 @@ export type Instrument = {
   expiry?: string;
   strike?: number;
   instrumentType?: 1 | 2;
+  lotSize?: number;
+  contractId?: string;
+  underlyingId?: string;
   unavailable?: boolean;
 };
 export type Quote = {

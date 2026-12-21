@@ -1,17 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
+import OpenInterestView from "./open-interest-view";
 import type { User } from "@supabase/supabase-js";
 import {
   Activity,
   Bookmark,
   BookmarkCheck,
   CandlestickChart,
+  ChartColumn,
   ChevronDown,
   ChevronUp,
   CircleUserRound,
   Expand,
   GripVertical,
+  Info,
   List,
   Maximize2,
   Minimize2,
@@ -25,6 +29,7 @@ import {
 } from "lucide-react";
 import { Popover } from "radix-ui";
 import { supabase } from "../lib/account";
+import { hasOpenInterest, type OpenInterest } from "../lib/open-interest";
 import {
   compact,
   description,
@@ -139,6 +144,55 @@ function Price({ value, main = false }: { value?: number; main?: boolean }) {
   );
 }
 
+function InterestStat({
+  data,
+  contract,
+}: {
+  data?: OpenInterest;
+  contract: string;
+}) {
+  const updated = data?.updated
+    ? new Date(data.updated * 1000).toLocaleString("en-GB", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZone: "UTC",
+      })
+    : "";
+  return (
+    <Popover.Root>
+      <Popover.Trigger className="oi-stat" aria-label="Open interest details">
+        <small>
+          Open interest <Info aria-hidden="true" />
+        </small>
+        <b>{data ? compact(data.value) : "—"}</b>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content
+          className="menu oi-details"
+          aria-label="Open interest"
+          side="top"
+          align="end"
+          sideOffset={10}
+          collisionPadding={12}
+        >
+          <small>{contract}</small>
+          <strong>
+            {data ? data.value.toLocaleString("en-IN") : "OI unavailable"}
+          </strong>
+          <p>
+            Open interest is the outstanding position quantity for this
+            contract.
+          </p>
+          {updated && <small>Exchange update · {updated} IST</small>}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
 export default function Terminal({ user }: { user: User | null }) {
   const app = useWorkspace(user);
   if (!app.state)
@@ -164,7 +218,13 @@ export default function Terminal({ user }: { user: User | null }) {
 function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const { active, interval, range, list } = state;
   const { user } = app;
-  const { quote, quotes, bars, open, delayed, poll } = usePrices(state);
+  const oiMode = usePathname() === "/open-interest";
+  const { quote, quotes, interest, bars, open, delayed, poll } = usePrices(
+    state,
+    !oiMode,
+  );
+  const showInterest =
+    hasOpenInterest(active) && !active.unavailable && !expired(active);
   const [modal, setModal] = useState<"search" | "account" | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -288,6 +348,54 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           <span>Search instruments</span>
           <kbd>⌘ K</kbd>
         </button>
+        <nav className="workspace-nav" aria-label="Workspace">
+          {[
+            {
+              href: "/",
+              name: "Price Chart",
+              icon: CandlestickChart,
+              current: !oiMode,
+            },
+            {
+              href: "/open-interest",
+              name: "Open Interest",
+              icon: ChartColumn,
+              current: oiMode,
+            },
+          ].map(({ href, name, icon: Icon, current }) => (
+            <a
+              key={href}
+              href={href}
+              aria-current={current ? "page" : undefined}
+              onClick={(event) => {
+                if (
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.altKey ||
+                  event.shiftKey ||
+                  event.button
+                )
+                  return;
+                event.preventDefault();
+                if (!current) window.history.pushState(null, "", href);
+              }}
+            >
+              <Icon aria-hidden />
+              {name}
+            </a>
+          ))}
+          <button
+            aria-controls="workspace-watchlist"
+            onClick={() => {
+              if (window.matchMedia("(max-width: 990px)").matches)
+                setDrawer(true);
+              else setExpanded(!expanded);
+            }}
+          >
+            <List aria-hidden />
+            Watchlist
+          </button>
+        </nav>
         <div className="spacer" />
         <FeedStatus
           {...{ open, delayed, poll }}
@@ -364,156 +472,181 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               )}
             </div>
           </div>
-          <div className="toolbar">
-            <div className="periods">
-              {(Object.keys(intervals) as Interval[]).map((value) => (
-                <button
-                  key={value}
-                  data-secondary={["3m", "30m", "1W", "1M", "1Y"].includes(
-                    value,
-                  )}
-                  aria-label={"Interval " + value}
-                  aria-pressed={interval === value}
-                  className={interval === value ? "selected" : ""}
-                  onClick={() => setIntervalChoice(value)}
-                >
-                  {value}
-                </button>
-              ))}
-              <Popover.Root>
-                <Popover.Trigger
-                  className="compact-interval"
-                  aria-label="All candle intervals"
-                >
-                  {["1m", "5m", "15m", "1h", "1D"].includes(interval)
-                    ? "More"
-                    : interval}
-                  <ChevronDown />
-                </Popover.Trigger>
-                <Popover.Content
-                  align="end"
-                  sideOffset={8}
-                  className="menu interval-menu"
-                >
+          {oiMode ? (
+            <OpenInterestView
+              key={active.key}
+              active={active}
+              quote={quote}
+              onSearch={() => setModal("search")}
+            />
+          ) : (
+            <>
+              <div className="toolbar">
+                <div className="periods">
                   {(Object.keys(intervals) as Interval[]).map((value) => (
-                    <Popover.Close
+                    <button
                       key={value}
+                      data-secondary={["3m", "30m", "1W", "1M", "1Y"].includes(
+                        value,
+                      )}
+                      aria-label={"Interval " + value}
+                      aria-pressed={interval === value}
                       className={interval === value ? "selected" : ""}
                       onClick={() => setIntervalChoice(value)}
                     >
                       {value}
-                    </Popover.Close>
+                    </button>
                   ))}
-                </Popover.Content>
-              </Popover.Root>
-            </div>
-            <div className="tools">
-              <Popover.Root>
-                <Popover.Trigger className="indicators" aria-label="Indicators">
-                  <Activity />
-                  <span>Indicators</span>
-                </Popover.Trigger>
-                <Popover.Content align="end" sideOffset={9} className="menu">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={volume}
-                      onChange={(e) => setVolume(e.target.checked)}
-                    />
-                    Volume
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={average}
-                      onChange={(e) => setAverage(e.target.checked)}
-                    />
-                    20-period moving average
-                  </label>
-                </Popover.Content>
-              </Popover.Root>
-              <button
-                className="icon"
-                onClick={() => setReset((n) => n + 1)}
-                title="Reset zoom"
-                aria-label="Reset zoom"
-              >
-                <Expand />
-              </button>
-              <button
-                className="icon desktop"
-                title="Toggle watchlist"
-                aria-label="Toggle watchlist"
-                onClick={() => setExpanded(!expanded)}
-              >
-                {expanded ? <Minimize2 /> : <Maximize2 />}
-              </button>
-            </div>
-          </div>
-          {bars?.length ? (
-            <Chart
-              key={active.key + interval}
-              {...{ bars, interval, range, average, volume, reset, dark }}
-            />
-          ) : (
-            <div className="empty graph">
-              <CandlestickChart />
-              {!bars
-                ? "Loading candles…"
-                : active.unavailable
-                  ? "Contract unavailable. Search for another contract."
-                  : delayed
-                    ? "Chart unavailable"
-                    : expired(active)
-                      ? "Contract expired"
-                      : "No candles for this session"}
-              {bars && !active.unavailable && (
-                <button
-                  className="link"
-                  onClick={() => setIntervalChoice("1D")}
-                >
-                  View daily history
-                </button>
-              )}
-            </div>
-          )}
-          <div className="range">
-            <span>Range</span>
-            {ranges.map((v) => (
-              <button
-                key={v}
-                className={v === range ? "selected" : ""}
-                aria-pressed={v === range}
-                onClick={() => setDateRange(v)}
-              >
-                {v}
-              </button>
-            ))}
-            <div className="spacer" />
-            <small>
-              {time ? "Last quote " + time + " IST" : "IST (UTC+5:30)"}
-            </small>
-          </div>
-          <div className="stats">
-            {Object.entries({
-              Open: quote?.open,
-              High: quote?.high,
-              Low: quote?.low,
-              "Prev. close": quote?.previous,
-              Volume: quote?.volume,
-            }).map(([label, v]) => (
-              <div key={label}>
-                <small>{label}</small>
-                <b>
-                  {v == null ? "—" : label === "Volume" ? compact(v) : money(v)}
-                </b>
+                  <Popover.Root>
+                    <Popover.Trigger
+                      className="compact-interval"
+                      aria-label="All candle intervals"
+                    >
+                      {["1m", "5m", "15m", "1h", "1D"].includes(interval)
+                        ? "More"
+                        : interval}
+                      <ChevronDown />
+                    </Popover.Trigger>
+                    <Popover.Content
+                      align="end"
+                      sideOffset={8}
+                      className="menu interval-menu"
+                    >
+                      {(Object.keys(intervals) as Interval[]).map((value) => (
+                        <Popover.Close
+                          key={value}
+                          className={interval === value ? "selected" : ""}
+                          onClick={() => setIntervalChoice(value)}
+                        >
+                          {value}
+                        </Popover.Close>
+                      ))}
+                    </Popover.Content>
+                  </Popover.Root>
+                </div>
+                <div className="tools">
+                  <Popover.Root>
+                    <Popover.Trigger
+                      className="indicators"
+                      aria-label="Indicators"
+                    >
+                      <Activity />
+                      <span>Indicators</span>
+                    </Popover.Trigger>
+                    <Popover.Content
+                      align="end"
+                      sideOffset={9}
+                      className="menu"
+                    >
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={volume}
+                          onChange={(e) => setVolume(e.target.checked)}
+                        />
+                        Volume
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={average}
+                          onChange={(e) => setAverage(e.target.checked)}
+                        />
+                        20-period moving average
+                      </label>
+                    </Popover.Content>
+                  </Popover.Root>
+                  <button
+                    className="icon"
+                    onClick={() => setReset((n) => n + 1)}
+                    title="Reset zoom"
+                    aria-label="Reset zoom"
+                  >
+                    <Expand />
+                  </button>
+                  <button
+                    className="icon desktop"
+                    title="Toggle watchlist"
+                    aria-label="Toggle watchlist"
+                    onClick={() => setExpanded(!expanded)}
+                  >
+                    {expanded ? <Minimize2 /> : <Maximize2 />}
+                  </button>
+                </div>
               </div>
-            ))}
-          </div>
-          <button className="open-list" onClick={() => setDrawer(true)}>
-            <List /> Watchlist <span>{list.length}</span>
-            {time && <small>Last quote {time} IST</small>}
-          </button>
+              {bars?.length ? (
+                <Chart
+                  key={active.key + interval}
+                  {...{ bars, interval, range, average, volume, reset, dark }}
+                />
+              ) : (
+                <div className="empty graph">
+                  <CandlestickChart />
+                  {!bars
+                    ? "Loading candles…"
+                    : active.unavailable
+                      ? "Contract unavailable. Search for another contract."
+                      : delayed
+                        ? "Chart unavailable"
+                        : expired(active)
+                          ? "Contract expired"
+                          : "No candles for this session"}
+                  {bars && !active.unavailable && (
+                    <button
+                      className="link"
+                      onClick={() => setIntervalChoice("1D")}
+                    >
+                      View daily history
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="range">
+                <span>Range</span>
+                {ranges.map((v) => (
+                  <button
+                    key={v}
+                    className={v === range ? "selected" : ""}
+                    aria-pressed={v === range}
+                    onClick={() => setDateRange(v)}
+                  >
+                    {v}
+                  </button>
+                ))}
+                <div className="spacer" />
+                <small>
+                  {time ? "Last quote " + time + " IST" : "IST (UTC+5:30)"}
+                </small>
+              </div>
+              <div className={showInterest ? "stats with-oi" : "stats"}>
+                {Object.entries({
+                  Open: quote?.open,
+                  High: quote?.high,
+                  Low: quote?.low,
+                  "Prev. close": quote?.previous,
+                  Volume: quote?.volume,
+                }).map(([label, v]) => (
+                  <div key={label}>
+                    <small>{label}</small>
+                    <b>
+                      {v == null
+                        ? "—"
+                        : label === "Volume"
+                          ? compact(v)
+                          : money(v)}
+                    </b>
+                  </div>
+                ))}
+                {showInterest && (
+                  <InterestStat
+                    key={active.key}
+                    data={interest[active.key]}
+                    contract={chartName}
+                  />
+                )}
+              </div>
+            </>
+          )}
         </section>
         {drawer && (
           <button
@@ -522,7 +655,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
             onClick={() => setDrawer(false)}
           />
         )}
-        <aside>
+        <aside id="workspace-watchlist">
           <div className="section-title">
             <h2>Watchlist</h2>
             <span aria-live="polite">
@@ -591,6 +724,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               </div>
             )}
             {ordered.map(({ item, quote: q, label }, i) => {
+              const oi = interest[item.key];
               return (
                 <div
                   key={item.key}
@@ -625,7 +759,23 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                     </span>
                     {!edit && (
                       <>
-                        <Price value={q?.price} />
+                        <span className="watch-price">
+                          <Price value={q?.price} />
+                          {hasOpenInterest(item) &&
+                            !expired(item) &&
+                            !item.unavailable && (
+                              <small
+                                title={
+                                  oi
+                                    ? "Open interest · " +
+                                      oi.value.toLocaleString("en-IN")
+                                    : "Open interest unavailable"
+                                }
+                              >
+                                OI {oi ? compact(oi.value) : "—"}
+                              </small>
+                            )}
+                        </span>
                         <span
                           className={
                             "delta " +

@@ -32,6 +32,8 @@ function setup(
   const chart = createChart(element, {
     autoSize: true,
     layout: {
+      // The account dialog includes the Lightweight Charts notice and link.
+      attributionLogo: false,
       background: {
         type: ColorType.Solid,
         color: dark ? "#11151e" : "#ffffff",

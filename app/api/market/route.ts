@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   candles,
   configured,
+  openInterest,
+  optionExpiries,
+  optionHistory,
+  optionSnapshot,
   quotes,
   search,
   instruments,
@@ -75,12 +79,37 @@ export async function GET(req: NextRequest) {
       const q = query.get("q")?.trim().slice(0, 64) || defaultQuery;
       return reply(await search(q, filter));
     }
+    if (action === "chain") {
+      stage = "chain";
+      const segment = query.get("segment");
+      const symbol = query.get("symbol")?.trim();
+      if (
+        (segment !== "MCXFO" && segment !== "NSEFO") ||
+        !symbol ||
+        symbol.length > 64
+      )
+        return reply({ error: "Invalid underlying" }, 400);
+      return reply(await optionExpiries(segment, symbol));
+    }
     const keys = (query.get("ids") ?? "").split(",");
     if (keys.length > 50 || !keys.every((k) => validKey.test(k)))
       return reply({ error: "Invalid instrument" }, 400);
     if (action === "quotes") {
       stage = "quotes";
       return reply(await quotes(keys));
+    }
+    if (action === "oi-history") {
+      if (keys.length > 4) return reply({ error: "Too many contracts" }, 400);
+      stage = "oi-history";
+      return reply(await optionHistory(keys, req.signal));
+    }
+    if (action === "oi" || action === "oi-snapshot") {
+      if (keys.some((key) => key.startsWith("NSECM-")))
+        return reply({ error: "Open interest requires derivatives" }, 400);
+      stage = action;
+      return reply(
+        action === "oi" ? await openInterest(keys) : await optionSnapshot(keys),
+      );
     }
     const interval = query.get("interval") || "";
     if (action === "candles" && Object.hasOwn(intervals, interval)) {

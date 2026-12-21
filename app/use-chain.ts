@@ -1,0 +1,199 @@
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { market } from "../lib/account";
+import {
+  nowIST,
+  startDay,
+  tradingHours,
+  type Quote,
+  type Segment,
+} from "../lib/market";
+import type { History, Minute, Snapshot } from "../lib/option-chain";
+
+function usePoll(
+  ids: string,
+  segment: Segment,
+  load: (signal: AbortSignal) => Promise<void>,
+) {
+  const [failed, setFailed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const latest = useEffectEvent(load);
+  useEffect(() => {
+    if (!ids) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let busy = false;
+    async function run() {
+      if (busy || document.hidden) return;
+      busy = true;
+      try {
+        await latest(signal);
+        if (!signal.aborted) setFailed(false);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      } finally {
+        busy = false;
+      }
+    }
+    run();
+    const timer = setInterval(() => {
+      if (tradingHours(segment)) run();
+    }, 30000);
+    document.addEventListener("visibilitychange", run);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+      document.removeEventListener("visibilitychange", run);
+    };
+  }, [ids, segment, refresh]);
+  return { failed, retry: () => setRefresh((v) => v + 1) };
+}
+
+export function useReference(ids: string, segment: Segment) {
+  const [prices, setPrices] = useState<Record<string, Quote>>();
+  const status = usePoll(ids, segment, async (signal) => {
+    const next = await market<Record<string, Quote>>("quotes", { ids }, signal);
+    if (!signal.aborted) setPrices(next);
+  });
+  return { prices, ...status };
+}
+
+// Keep the last observation per minute for rolling windows after the initial backfill.
+function record(previous: History, next: Snapshot) {
+  const result = { ...previous };
+  for (const [id, quote] of Object.entries(next.quotes)) {
+    if (!quote.updated || startDay(quote.updated) !== startDay(nowIST()))
+      continue;
+    const time = Math.floor(quote.updated / 60) * 60;
+    const oi = next.interest[id];
+    const value =
+      oi && Math.floor(oi.updated / 60) * 60 === time ? oi.value : null;
+    const points = previous[id] ?? [];
+    if (time < (points.at(-1)?.[0] ?? 0)) continue;
+    if (
+      value == null &&
+      points.at(-1)?.[0] === time &&
+      points.at(-1)?.[2] != null
+    )
+      continue;
+    const point: Minute = [time, quote.price, value];
+    result[id] =
+      points.at(-1)?.[0] === time
+        ? [...points.slice(0, -1), point]
+        : [...points, point];
+  }
+  return result;
+}
+
+export function useChain(
+  ids: string,
+  reference: string,
+  segment: Segment,
+  referenceQuote?: Quote,
+) {
+  const [snapshot, setSnapshot] = useState<Snapshot>({
+    interest: {},
+    quotes: {},
+  });
+  const [history, setHistory] = useState<History>({});
+  useEffect(() => {
+    if (reference && referenceQuote) {
+      setHistory((prev) =>
+        record(prev, { interest: {}, quotes: { [reference]: referenceQuote } }),
+      );
+    }
+  }, [reference, referenceQuote]);
+  const [loaded, setLoaded] = useState("");
+  const [historyError, setHistoryError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const completed = useRef(new Set<string>());
+  const status = usePoll(ids, segment, async (signal) => {
+    const keys = ids.split(",");
+    for (let i = 0; i < keys.length; i += 50) {
+      if (signal.aborted || document.hidden) return;
+      const batch = keys.slice(i, i + 50);
+      const next = await market<Snapshot>(
+        "oi-snapshot",
+        { ids: batch.join(",") },
+        signal,
+      );
+      if (signal.aborted) return;
+      setSnapshot((prev) => {
+        const interest = { ...prev.interest },
+          quotes = { ...prev.quotes };
+        for (const key of batch) {
+          delete interest[key];
+          delete quotes[key];
+        }
+        return {
+          interest: { ...interest, ...next.interest },
+          quotes: { ...quotes, ...next.quotes },
+        };
+      });
+      setHistory((prev) => record(prev, next));
+    }
+    setLoaded(ids);
+  });
+  useEffect(() => {
+    if (!ids || loaded !== ids) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const keys = [reference, ...ids.split(",")].filter(Boolean);
+    let busy = false;
+    async function fill() {
+      if (busy || document.hidden) return;
+      busy = true;
+      setHistoryError(false);
+      try {
+        const pending = keys.filter((k) => !completed.current.has(k));
+        for (let i = 0; i < pending.length; i += 4) {
+          if (signal.aborted || document.hidden) return;
+          const batch = pending.slice(i, i + 4);
+          const next = await market<History>(
+            "oi-history",
+            { ids: batch.join(",") },
+            signal,
+          );
+          if (signal.aborted) return;
+          batch.forEach((k) => completed.current.add(k));
+          setHistory((prev) => {
+            const merged = { ...prev };
+            for (const id of batch) {
+              const series = next[id] ?? [];
+              const last = series.at(-1)?.[0] ?? 0;
+              merged[id] = [
+                ...series,
+                ...(prev[id] ?? []).filter((p) => p[0] > last),
+              ];
+            }
+            return merged;
+          });
+        }
+      } catch {
+        if (!signal.aborted) setHistoryError(true);
+      } finally {
+        busy = false;
+      }
+    }
+    fill();
+    document.addEventListener("visibilitychange", fill);
+    return () => {
+      controller.abort();
+      document.removeEventListener("visibilitychange", fill);
+    };
+  }, [ids, loaded, reference, attempt]);
+  const remaining = ids
+    ? ids.split(",").filter((k) => !completed.current.has(k)).length
+    : 0;
+  return {
+    snapshot,
+    history,
+    remaining,
+    historyError,
+    loading: loaded !== ids,
+    failed: status.failed,
+    retry: () => {
+      if (status.failed) status.retry();
+      setAttempt((n) => n + 1);
+    },
+  };
+}

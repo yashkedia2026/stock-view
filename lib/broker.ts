@@ -1,4 +1,11 @@
 import { parseDerivative } from "./contracts";
+import { parseOpenInterest, type InterestMap } from "./open-interest";
+import {
+  optionDirectory,
+  parseMinutes,
+  type History,
+  type Snapshot,
+} from "./option-chain";
 import { cached, invalidateToken } from "./cache";
 import { XtsError, xtsCredential, xtsResult } from "./xts-response";
 import {
@@ -95,7 +102,7 @@ async function broker(path: string, params: object, minIntervalMs = 0) {
 
 export function instruments(segment: Segment): Promise<Instrument[]> {
   return cached(
-    "instruments-" + segment + "-" + startDay(nowIST()),
+    "instruments-v2-" + segment + "-" + startDay(nowIST()),
     day,
     async () => {
       const master: string = await broker("instruments/master", {
@@ -240,14 +247,109 @@ export async function excelQuotes(keys: string[]) {
   return out;
 }
 
-export async function quotes(keys: string[]) {
-  const ids = [...new Set(keys)].sort();
+async function batchCacheKey(prefix: string, ids: string[]) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(ids.join(",")),
   );
+  return prefix + "-" + Buffer.from(digest).toString("hex");
+}
+
+export async function optionExpiries(
+  segment: "NSEFO" | "MCXFO",
+  symbol: string,
+) {
+  const [contracts, cash] = await Promise.all([
+    instruments(segment),
+    segment === "NSEFO" ? instruments("NSECM") : [],
+  ]);
+  return optionDirectory(
+    contracts,
+    symbol,
+    cash.find((item) => item.symbol === symbol)?.key,
+  );
+}
+
+export async function openInterest(keys: string[]) {
+  const ids = [...new Set(keys)].sort();
   return cached(
-    "quotes-" + Buffer.from(digest).toString("hex"),
+    await batchCacheKey("oi", ids),
+    20,
+    async () => {
+      const out: InterestMap = {};
+      for (let offset = 0; offset < ids.length; offset += 50) {
+        const batch = ids.slice(offset, offset + 50);
+        const result = await broker("instruments/quotes", {
+          instruments: batch.map(tradingKey),
+          xtsMessageCode: 1510,
+          publishFormat: "JSON",
+        });
+        Object.assign(out, parseOpenInterest(result.listQuotes, batch));
+      }
+      return out;
+    },
+    true,
+  );
+}
+
+export async function optionSnapshot(keys: string[]): Promise<Snapshot> {
+  const ids = [...new Set(keys)].sort();
+  const interest = await openInterest(ids);
+  const prices = await cached(
+    await batchCacheKey("option-prices", ids),
+    20,
+    () => quoteBatch(ids),
+    true,
+  ).catch(() => ({}));
+  return { interest, quotes: prices };
+}
+
+// Read a few minute series at a time, sharing results across viewers.
+export async function optionHistory(keys: string[], signal: AbortSignal) {
+  const start = startDay(nowIST());
+  const out: History = {};
+  for (const key of new Set(keys)) {
+    signal.throwIfAborted();
+    out[key] = await cached(
+      "oi-minutes-" + key,
+      Math.min(90, start + day - nowIST()),
+      async () => {
+        const result = await broker(
+          "instruments/ohlc",
+          {
+            ...tradingKey(key),
+            compressionValue: 60,
+            startTime: stamp(start),
+            endTime: stamp(start + day - 1),
+          },
+          1000,
+        ).catch((error) => {
+          // A contract without intraday bars must not block the rest of the chain.
+          if (
+            error instanceof XtsError &&
+            error.endpoint === "instruments/ohlc" &&
+            error.message === "rejected" &&
+            [200, 400, 404].includes(error.status)
+          )
+            return {};
+          throw error;
+        });
+        return parseMinutes(
+          result.dataReponse || result.dataResponse || "",
+          start,
+          start + day - 1,
+        );
+      },
+      true,
+    );
+  }
+  return out;
+}
+
+export async function quotes(keys: string[]) {
+  const ids = [...new Set(keys)].sort();
+  return cached(
+    await batchCacheKey("quotes", ids),
     5,
     async () => {
       const out: Record<string, Quote> = {};

@@ -315,6 +315,20 @@ export function Account({
           </div>
         </form>
       )}
+      {user && !recovery && (
+        <small className="mt-5 block border-t border-[var(--border)] pt-3">
+          <a
+            className="link underline underline-offset-2"
+            href="https://www.tradingview.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            TradingView Lightweight Charts™
+          </a>
+          <br />
+          Copyright (c) 2025 TradingView, Inc.
+        </small>
+      )}
     </Modal>
   );
 }
