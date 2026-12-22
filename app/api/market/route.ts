@@ -46,6 +46,12 @@ export async function GET(req: NextRequest) {
     return reply({ error: "Broker unavailable" }, 503);
   }
   let stage = "user-auth";
+  let requestDetails: {
+    instrument?: string;
+    interval?: string;
+    batchSize?: number;
+    segments?: string[];
+  } = {};
   try {
     if (database) {
       const token = req.headers.get("authorization")?.replace(/^Bearer /, "");
@@ -131,6 +137,13 @@ export async function GET(req: NextRequest) {
     const keys = (query.get("ids") ?? "").split(",");
     if (keys.length > 50 || !keys.every((k) => validKey.test(k)))
       return reply({ error: "Invalid instrument" }, 400);
+    requestDetails =
+      keys.length === 1
+        ? { instrument: keys[0] }
+        : {
+            batchSize: keys.length,
+            segments: [...new Set(keys.map((key) => key.split("-")[0]))],
+          };
     if (action === "contracts") {
       stage = "contracts";
       if (!keys.every((key) => /^(NSE|BSE)FO-/.test(key)))
@@ -165,11 +178,16 @@ export async function GET(req: NextRequest) {
     const interval = query.get("interval") || "";
     if (action === "candles" && Object.hasOwn(intervals, interval)) {
       stage = "candles";
+      requestDetails = { instrument: keys[0], interval };
       return reply(await candles(keys[0], interval as Interval));
     }
     return reply({ error: "Unknown request" }, 400);
   } catch (error) {
-    console.error("Market unavailable", { stage, ...marketFailure(error) });
+    console.error("Market unavailable", {
+      stage,
+      ...requestDetails,
+      ...marketFailure(error),
+    });
     return reply({ error: "Eureka is unavailable. Try again shortly." }, 503);
   }
 }

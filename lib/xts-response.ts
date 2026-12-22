@@ -7,10 +7,18 @@ export function xtsCredential(value?: string) {
 }
 
 export class XtsError extends Error {
+  readonly brokerCode?: string;
   readonly endpoint: string;
   readonly status: number;
-  constructor(endpoint: string, status: number, reason: string) {
+  constructor(
+    endpoint: string,
+    status: number,
+    reason: string,
+    code?: unknown,
+  ) {
     super(reason);
+    if (typeof code === "string" && /^[a-z]{1,8}-\d{1,6}$/i.test(code))
+      this.brokerCode = code;
     this.endpoint = endpoint;
     this.status = status;
   }
@@ -21,6 +29,7 @@ export function marketFailure(error: unknown) {
     return {
       endpoint: error.endpoint,
       upstreamStatus: error.status,
+      ...(error.brokerCode && { brokerCode: error.brokerCode }),
       reason: error.message,
     };
   const known = [
@@ -56,6 +65,16 @@ function loginFailure(description: string) {
   return "rejected";
 }
 
+function dataFailure(reason: string) {
+  if (/rate limit|too many requests/i.test(reason)) return "rate-limited";
+  if (/permission|entitlement|subscription|access denied/i.test(reason))
+    return "market-access";
+  if (/instrument|exchange segment/i.test(reason)) return "instrument";
+  if (/compression|interval|start time|end time|date range/i.test(reason))
+    return "history-parameters";
+  return "rejected";
+}
+
 export async function xtsResult(response: Response, endpoint: string) {
   const status = response.status;
   const login = endpoint === "auth/login";
@@ -69,17 +88,20 @@ export async function xtsResult(response: Response, endpoint: string) {
   });
   if (!response.ok || data?.type === "error" || data?.result == null) {
     const reason = String(data?.description ?? "");
-    if (
-      !login &&
+    const tokenError =
       /\b(?:invalid|expired) (?:access )?token\b|\btoken\b.{0,40}\b(?:expired|invalid)\b/i.test(
         reason,
-      )
-    )
-      return null;
+      );
+    const sessionError =
+      /\b(?:invalid|expired) session\b|\bsession (?:has |is )?(?:expired|invalid|terminated)\b|\buser (?:is )?not logged in\b/i.test(
+        reason,
+      );
+    if (!login && (tokenError || sessionError)) return null;
     throw new XtsError(
       endpoint,
       status,
-      login ? loginFailure(reason) : "rejected",
+      login ? loginFailure(reason) : dataFailure(reason),
+      data?.code,
     );
   }
   return data.result;

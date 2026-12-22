@@ -60,6 +60,33 @@ test("broker data is preserved on success", async () => {
   );
 });
 
+test("400 session errors renew, instrument errors expose only safe diagnostics", async () => {
+  const rejected = (description, code) =>
+    Response.json({ type: "error", description, code }, { status: 400 });
+  for (const reason of [
+    "Session has expired",
+    "Invalid session",
+    "User not logged in",
+  ])
+    assert.equal(await xtsResult(rejected(reason), path), null);
+  await assert.rejects(
+    xtsResult(rejected("Invalid instrument hidden-example", "e-1004"), path),
+    (error) => {
+      assert.deepEqual(marketFailure(error), {
+        endpoint: path,
+        upstreamStatus: 400,
+        brokerCode: "e-1004",
+        reason: "instrument",
+      });
+      return true;
+    },
+  );
+  await assert.rejects(
+    xtsResult(rejected("Too many requests", "private text"), path),
+    (error) => error.message === "rate-limited" && !error.brokerCode,
+  );
+});
+
 test("hosting values preserve punctuation and discard enclosing dotenv quotes", () => {
   assert.equal(xtsCredential(), "");
   assert.equal(xtsCredential('  "example#word"\n'), "example#word");

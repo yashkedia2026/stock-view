@@ -394,7 +394,7 @@ export async function optionHistory(keys: string[], signal: AbortSignal) {
           if (
             error instanceof XtsError &&
             error.endpoint === "instruments/ohlc" &&
-            error.message === "rejected" &&
+            ["rejected", "instrument"].includes(error.message) &&
             [200, 400, 404].includes(error.status)
           )
             return {};
