@@ -2,7 +2,12 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import type { Instrument, Quote } from "./market";
 
 type Security = { key: string; isin: string };
-type ExcelRow = { isin: string; price: number; asOf: string };
+type ExcelRow = {
+  isin: string;
+  price: number;
+  asOf: string;
+  changePercent: number | null;
+};
 const pageSize = 50;
 
 export function excelAuthorized(header: string | null, password: string) {
@@ -102,7 +107,14 @@ export async function excelRows(
       continue;
     // StockView stores XTS times as IST wall-clock seconds, like the chart.
     const asOf = new Date(quote.updated * 1000).toISOString().slice(0, 19);
-    rows.push({ isin, price: quote.price, asOf });
+    rows.push({
+      isin,
+      price: quote.price,
+      asOf,
+      changePercent: Number.isFinite(quote.change)
+        ? quote.change / 100
+        : null,
+    });
   }
   return rows;
 }

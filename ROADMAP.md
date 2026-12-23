@@ -2,7 +2,16 @@
 
 Reviewed against the local workspace on 23 December 2026. A checked item means the feature exists in local code. Production availability has not been checked. An empty box means the feature or verification step remains open.
 
-**Where to resume** — R1–R6 are implemented locally. Verify cross-device restoration under V5 and broker coverage under O2.6. Continue V1 and V3 before increasing broker traffic. The redesign covers the trading workspace on mobile and desktop equally.
+**Where to resume** — R1–R6 are implemented locally. The next planned work is the [live Straddle workspace and instrument selection plan](work/straddle-workspace-plan.md). Start with S1 and the S2 feed checks. Verify cross-device restoration under V5 and broker coverage under O2.6. Continue V1 and V3 before increasing broker traffic.
+
+## Live Straddle workspace · Planned
+
+- [ ] **S1** Direct chart selector, recent instruments, favourites, keyboard navigation and linked or independent views.
+- [ ] **S2** Fixed 3-second active-pair quotes, freshness checks, forming candle and live alert evaluation. Validate broker capacity and shared-session behaviour before rollout.
+- [ ] **S3** Interactive ATM ±5 strike table, distinct strike markers, desktop layouts and mobile Chart, Chain and Insights views.
+- [ ] **S4** Premium summary, simultaneous overlays, decay analysis and spike history.
+- [ ] **S5** Collapsible premium quick-switch bar and multi-panel performance checks.
+- [ ] **S6** Responsive, accessibility, data integrity, cross-device and live acceptance checks. Record deployment separately.
 
 ## Workspace redesign · Agreed direction
 

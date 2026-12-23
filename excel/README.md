@@ -16,14 +16,16 @@ The new route is disabled by default. Before enabling it, check that Eureka perm
 1. On the office laptop open a copy of StockView-Refresh.xlsx. If migrating from the manual template, copy the original ID and company name as values into Match!A5:B1306 and any existing approvals into Verified!A5:C1306. Keep the formula columns intact.
 2. In Excel for Windows choose Data → Get Data → From Other Sources → Blank Query → Advanced Editor. Replace the editor contents with StockView.pq and choose Done.
 3. When prompted choose Basic for the exact /api/excel address. Use username stockview and the separate Excel password. Leave the broker key and Supabase credentials on the server. Avoid applying these credentials to the entire domain.
-4. Select Home → Close & Load To → Table → Existing worksheet. Load at Feed!$A$1. Keep the three columns in order, with headers in row 1. They contain ISIN, last price and quote time in IST. Keep Feed reserved for this query. Save the workbook.
-5. Select Data → Refresh All. Wait for Queries & Connections to finish. Check the prices in Match column D and the individual quote times in column I. Check the Review filter before relying on a result. A failed refresh can leave the previous table visible. A successful refresh can also contain old quotes for illiquid securities or closed markets.
+4. Select Home → Close & Load To → Table → Existing worksheet. Load at Feed!$A$1. Keep the four columns in order, with headers in row 1: ISIN, last price, quote time in IST and change percent. Keep Feed reserved for this query. Save the workbook.
+5. Select Data → Refresh All. Wait for Queries & Connections to finish. Check the prices in Match column D and the individual quote times in column I. On Feed, change percent displays with a plus or minus sign; positive changes are shaded green and negative changes red. Check the Review filter before relying on a result. A failed refresh can leave the previous table visible. A successful refresh can also contain old quotes for illiquid securities or closed markets.
 
 ## 3. Update an existing workbook
 
 Save a copy first. In Data → Queries & Connections, right-click the query that loads Feed and select Edit. In Home → Advanced Editor, replace the code with StockView.pq (also in Setup!A9:A40 of the updated template). Keep your existing approved Endpoint if it differs. Use Close & Load and save. Keep just one price query loading the Feed table. Creating another query can cause a second download.
 
 The new query declares the column types locally, handles zero-row requests without calling the server, and limits preview reads. It allows Power Query to reuse responses during evaluation. Excel can still evaluate a query multiple times. For a timing check, close the editor, right-click the Feed table and choose Refresh once. Compare with Refresh All after the first refresh finishes. Check the quote times in Match column I. To count the rows returned, use =COUNTA(Feed!A:A)-1 in an unused cell outside Feed. Missing quotes can make this lower than the number requested.
+
+The supplied refresh template includes signed percentage formatting and green/red conditional formatting on the change-percent column. In an existing workbook, select the change-percent cells and add two conditional-formatting rules: cell value greater than `0` with a green fill, and less than `0` with a red fill. Use a number format such as `+0.00%;-0.00%;0.00%` so the sign remains visible without color.
 
 ## 4. Expand only after testing
 

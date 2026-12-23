@@ -67,13 +67,18 @@ test("a 1,302-security export uses 27 ordered pages with one broker batch each",
           .reverse()
           .map((key) => [
             key,
-            { price: Number(key.split("-")[1]), updated: 1797595200 },
+            {
+              price: Number(key.split("-")[1]),
+              change: 1.25,
+              updated: 1797595200,
+            },
           ]),
       );
     });
     for (const row of rows) {
       assert.equal(row.isin, item(row.price).isin);
       assert.equal(row.asOf, "2026-12-18T12:00:00");
+      assert.equal(row.changePercent, 0.0125);
       seen.push(row.isin);
     }
     cursor = page.next;
@@ -112,5 +117,18 @@ test("bad quotes cannot become prices and upstream errors stop the refresh", asy
     excelRows([item(1)], async () => {
       throw Error("outage");
     }),
+  );
+});
+
+test("positive, negative, zero, and unavailable changes remain numeric or blank", async () => {
+  const rows = await excelRows([item(1), item(2), item(3), item(4)], async () => ({
+    "NSECM-1": { price: 100, change: 0, updated: 1797595200 },
+    "NSECM-2": { price: 101, change: NaN, updated: 1797595200 },
+    "NSECM-3": { price: 99, change: -0.5, updated: 1797595200 },
+    "NSECM-4": { price: 102, change: 1.25, updated: 1797595200 },
+  }));
+  assert.deepEqual(
+    rows.map((row) => row.changePercent),
+    [0, null, -0.005, 0.0125],
   );
 });
