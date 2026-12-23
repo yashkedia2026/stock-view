@@ -155,12 +155,18 @@ function useOpenInterest(ids: string) {
   return interest;
 }
 
-export function usePrices(state: Workspace, showChart = true) {
+export function usePrices(
+  state: Workspace,
+  showChart = true,
+  skipActive = false,
+) {
   const { active, interval, list } = state;
   const items = [active, ...list].filter(
     (item) => !item.unavailable && !expired(item),
   );
-  const ids = instrumentIds(items);
+  const ids = instrumentIds(
+    skipActive ? items.filter((item) => item.key !== active.key) : items,
+  );
   const derivativeIds = instrumentIds(
     items.filter(
       (item) => item.segment === "NSEFO" || item.segment === "BSEFO",

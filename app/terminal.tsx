@@ -43,6 +43,8 @@ import {
   GripVertical,
   Info,
   List,
+  Link2,
+  Unlink,
   Minimize2,
   Moon,
   Plus,
@@ -67,9 +69,18 @@ import {
   type Instrument,
   type Interval,
   type RangeName,
+  type Quote,
   type Workspace,
 } from "../lib/market";
 import { Account, Finder, Mark } from "./ui";
+import {
+  remember,
+  selectChart,
+  toggleChartLink,
+  type ChartView,
+} from "../lib/chart-selection";
+import { optionsUnderlying, useOptionsSelection } from "./use-chart-selection";
+import { PremiumShortcuts } from "./premium-shortcuts";
 import Chart from "./chart";
 import { Indicators, nextStudy } from "./indicators";
 import {
@@ -284,14 +295,48 @@ export default function Terminal({ user }: { user: User | null }) {
 }
 
 function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
-  const { active, interval, range, list } = state;
+  const { list } = state;
   const { user } = app;
-  const path = usePathname(),
-    premiumMode = path === "/straddle",
-    scannerMode = path === "/scanner",
-    oiMode = scannerMode || premiumMode || path === "/open-interest";
-  const [pair, setPair] = useState<Layout>();
+  const path = usePathname();
+  const premiumMode = path === "/straddle";
+  const scannerMode = path === "/scanner";
+  const optionsMode = premiumMode || path === "/open-interest";
+  const oiMode = scannerMode || optionsMode;
+  const chartView: ChartView = premiumMode
+    ? "straddle"
+    : optionsMode
+      ? "oi"
+      : "price";
+  const selection = state.selection;
+  const linked = selection?.linked !== false;
+  const desired = linked
+    ? state.active
+    : (selection?.views?.[chartView] ?? state.active);
+  const knownOption =
+    !linked && selection?.views?.[chartView]
+      ? selection.views[chartView]
+      : selection?.optionSource === desired.key
+        ? selection.optionInstrument
+        : undefined;
+  const optionChoice = useOptionsSelection(optionsMode, desired, knownOption);
+  const fallback = selection?.views?.[chartView] ?? selection?.optionInstrument;
+  const fallbackValid =
+    fallback && !fallback.unavailable && !expired(fallback)
+      ? fallback
+      : undefined;
+  const active = optionsMode
+    ? (optionChoice.item ?? fallbackValid ?? desired)
+    : desired;
+  const canOpenOptions = Boolean(optionChoice.item || fallbackValid);
+  const { interval, range } = state;
+  const pair = selection?.premium?.layout;
+  const pairTime = selection?.premium?.time;
   const [pairRevision, remountPair] = useState(0);
+  // Shared links resolve their explicit instrument inside PremiumView.
+  const sharedPair =
+    premiumMode &&
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).has("symbol");
   const [pairsTab, showPairs] = useState(false);
   const pairs = state.savedPairs ?? [];
   const perspective = state.perspective ?? "standard";
@@ -300,12 +345,88 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     (!pair.instrumentKey || pair.instrumentKey === active.key)
       ? pair
       : undefined;
-  const [pairTime, setPairTime] = useState<number>();
+  const setPair = useCallback(
+    (layout: Layout) => {
+      app.setWorkspace((old) => {
+        if (!old) return old;
+        const previous = old.selection?.premium;
+        const same =
+          previous &&
+          previous.layout.instrumentKey === layout.instrumentKey &&
+          previous.layout.expiry === layout.expiry;
+        return {
+          ...old,
+          selection: {
+            ...old.selection,
+            premium: { layout, time: same ? previous.time : undefined },
+          },
+        };
+      });
+    },
+    [app.setWorkspace],
+  );
+  const setPairTime = useCallback(
+    (time?: number) => {
+      app.setWorkspace((old) => {
+        const premium = old?.selection?.premium;
+        return old && premium && premium.time !== time
+          ? {
+              ...old,
+              selection: { ...old.selection, premium: { ...premium, time } },
+            }
+          : old;
+      });
+    },
+    [app.setWorkspace],
+  );
+  useEffect(() => {
+    const resolved = optionChoice.item;
+    if (!optionsMode || !resolved || knownOption) return;
+    app.setWorkspace((previous) => {
+      if (!previous) return previous;
+      const prior = previous.selection;
+      return {
+        ...previous,
+        selection: {
+          ...prior,
+          views: { ...prior?.views, [chartView]: resolved },
+          optionSource: desired.key,
+          optionInstrument: resolved,
+          optionsRecent: remember(prior?.optionsRecent, resolved),
+        },
+      };
+    });
+  }, [
+    app.setWorkspace,
+    optionsMode,
+    optionChoice.item,
+    knownOption,
+    chartView,
+    desired.key,
+  ]);
   const { alerts, notify, popup, setPopup, mute, setMute, sound, clear } =
     useAlerts(user?.id ?? "local");
   const [bell, setBell] = useState(false);
-  const { quote, quotes, interest, bars, open, delayed, poll, resolve } =
-    usePrices(state, !oiMode);
+  const [liveSpot, setLiveSpot] = useState<{ key: string; quote: Quote }>();
+  const recordSpot = useCallback(
+    (quote?: Quote) => {
+      setLiveSpot(quote ? { key: active.key, quote } : undefined);
+    },
+    [active.key],
+  );
+  const premiumSpot =
+    premiumMode && liveSpot?.key === active.key ? liveSpot.quote : undefined;
+  const {
+    quote: generalQuote,
+    quotes,
+    interest,
+    bars,
+    open,
+    delayed,
+    poll,
+    resolve,
+  } = usePrices({ ...state, active }, !oiMode, Boolean(premiumSpot));
+  const quote = premiumSpot ?? generalQuote;
   const display = preferences(state.display);
   const setDisplay = (display: DisplaySettings) => update({ display });
   const contract = resolve(active);
@@ -319,6 +440,26 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     "search" | "account" | "indicators" | null
   >(null);
   const [expanded, setExpanded] = useState(false);
+  const hideWatchlist = premiumMode
+    ? selection?.watchlistOpen !== true
+    : expanded;
+  const [searchContext, setSearchContext] = useState<{
+    query?: string;
+    membership?: boolean;
+  }>();
+  const searchAnchor = useRef<HTMLElement | null>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  function openSearch(query?: string, membership = false) {
+    const anchor = document.activeElement;
+    searchAnchor.current =
+      anchor instanceof HTMLElement && anchor !== document.body
+        ? anchor
+        : searchButton.current;
+    setSearchContext({ query, membership });
+    setModal("search");
+  }
+  const pendingPick = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingPick.current?.abort(), [path]);
   const [drawer, setDrawer] = useState(false);
   const [edit, setEdit] = useState(false);
   const [dark, setDark] = useState(
@@ -407,7 +548,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     item,
     label: description(item),
     sector: sectorFor(item),
-    quote: item.unavailable || expired(item) ? undefined : quotes[item.key],
+    quote:
+      item.unavailable || expired(item)
+        ? undefined
+        : item.key === active.key && premiumSpot
+          ? premiumSpot
+          : quotes[item.key],
   }));
   // Edit mode always uses the full saved order so drag indices match the workspace.
   const ordered = edit ? rows : visibleRows(rows, view);
@@ -416,24 +562,86 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   function update(patch: Partial<Workspace>) {
     app.setWorkspace((old) => (old ? { ...old, ...patch } : old));
   }
-  function pick(item: Instrument) {
-    // Some exchange feeds only provide intraday history.
-    if (
-      ((item.segment === "BSECM" && item.kind === "INDEX") ||
-        item.segment === "NSECO") &&
-      typeof intervals[interval] !== "number"
-    )
-      update({ active: item, interval: "5m", range: "Today" });
-    else update({ active: item });
+  function pick(item: Instrument, target = chartView, ready = false) {
+    pendingPick.current?.abort();
+    if (target !== "price" && !ready) {
+      const request = new AbortController();
+      pendingPick.current = request;
+      optionsUnderlying(item, request.signal)
+        .then((underlying) => {
+          if (request.signal.aborted) return;
+          if (underlying) pick(underlying, target, true);
+          else setNotice(item.symbol + " has no eligible option pair.");
+        })
+        .catch(() => {
+          if (!request.signal.aborted)
+            setNotice("Unable to check options for " + item.symbol + ".");
+        });
+      return;
+    }
+    app.setWorkspace((old) => {
+      if (!old) return old;
+      const selected = selectChart(old, target, item, target !== "price");
+      const intradayOnly =
+        (item.segment === "BSECM" && item.kind === "INDEX") ||
+        item.segment === "NSECO";
+      return target === "price" &&
+        intradayOnly &&
+        typeof intervals[old.interval] !== "number"
+        ? { ...selected, interval: "5m", range: "Today" }
+        : selected;
+    });
     setModal(null);
     setDrawer(false);
+    if (scannerMode && target === "straddle")
+      window.history.pushState(null, "", "/straddle");
   }
   function openPair(item: Instrument, layout: Layout, minute?: number) {
-    pick(item);
-    setPair({ ...layout, instrumentKey: item.key });
-    setPairTime(minute);
+    pendingPick.current?.abort();
+    app.setWorkspace((old) => {
+      if (!old) return old;
+      const selected = selectChart(old, "straddle", item, true);
+      return {
+        ...selected,
+        selection: {
+          ...selected.selection,
+          premium: {
+            layout: { ...layout, instrumentKey: item.key },
+            time: minute,
+          },
+        },
+      };
+    });
+    setModal(null);
+    setDrawer(false);
     remountPair((n) => n + 1);
     if (!premiumMode) window.history.pushState(null, "", "/straddle");
+  }
+  function favourite(item: Instrument) {
+    app.setWorkspace((old) => {
+      if (!old) return old;
+      const favourites = old.selection?.favourites ?? [];
+      return {
+        ...old,
+        selection: {
+          ...old.selection,
+          favourites: favourites.some((i) => i.key === item.key)
+            ? favourites.filter((i) => i.key !== item.key)
+            : [...favourites, item],
+        },
+      };
+    });
+  }
+  function changeLink() {
+    app.setWorkspace((old) =>
+      old ? toggleChartLink(old, chartView, active) : old,
+    );
+    if (!linked)
+      setNotice(
+        "Price Chart, Open Interest and Straddle are linked to " +
+          active.symbol +
+          ".",
+      );
   }
   const recordMatch = useCallback(
     (layout: Layout, minute: number) => {
@@ -498,26 +706,64 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   }, [notice]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (!modal && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.repeat ||
+        target?.isContentEditable ||
+        target?.closest(
+          "input, textarea, select, [role='dialog'], [role='menu']",
+        ) ||
+        document.querySelector("[role='dialog'][data-state='open']")
+      )
+        return;
+      if (
+        !modal &&
+        !e.altKey &&
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === "k"
+      ) {
         e.preventDefault();
-        setModal("search");
+        openSearch();
+        return;
       }
-      if (e.key === "Escape" && !modal && !e.defaultPrevented) {
+      if (
+        !modal &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        /^[a-z0-9]$/i.test(e.key)
+      ) {
+        e.preventDefault();
+        openSearch(e.key);
+        return;
+      }
+      if (e.key === "Escape" && !modal) {
         setFocus(false);
         setDataWindow(false);
-        setExpanded(false);
+        if (premiumMode)
+          app.setWorkspace((old) =>
+            old
+              ? {
+                  ...old,
+                  selection: { ...old.selection, watchlistOpen: false },
+                }
+              : old,
+          );
+        else setExpanded(false);
         setDrawer(false);
       }
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [modal]);
+  }, [modal, premiumMode, app.setWorkspace]);
   return (
     <main
       className={
         "terminal " +
         (dark ? "dark" : "light") +
-        (expanded ? " expanded" : "") +
+        (hideWatchlist ? " expanded" : "") +
         (drawer ? " drawer" : "") +
         (oiMode ? "" : " price-workspace" + (focus ? " focus-chart" : ""))
       }
@@ -528,8 +774,9 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           StockView
         </div>
         <button
+          ref={searchButton}
           className="search"
-          onClick={() => setModal("search")}
+          onClick={() => openSearch()}
           aria-label="Search instruments"
         >
           <Search />
@@ -597,6 +844,10 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
             onClick={() => {
               if (window.matchMedia("(max-width: 990px)").matches)
                 setDrawer(true);
+              else if (premiumMode)
+                update({
+                  selection: { ...selection, watchlistOpen: hideWatchlist },
+                });
               else setExpanded(!expanded);
             }}
           >
@@ -651,16 +902,18 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
             )}
           </aside>
         )}
-        <FeedStatus
-          {...{ open, delayed, poll }}
-          ended={
-            expired(active)
-              ? "Expired"
-              : active.unavailable
-                ? "Unavailable"
-                : undefined
-          }
-        />
+        {!premiumMode && (
+          <FeedStatus
+            {...{ open, delayed, poll }}
+            ended={
+              expired(active)
+                ? "Expired"
+                : active.unavailable
+                  ? "Unavailable"
+                  : undefined
+            }
+          />
+        )}
         <button
           className="icon"
           aria-label="Switch theme"
@@ -686,6 +939,34 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           )}
         </button>
       </header>
+      {premiumMode && (
+        <PremiumShortcuts
+          {...{ active, perspective }}
+          favourites={selection?.favourites ?? []}
+          onFavourite={favourite}
+          items={[
+            ...(selection?.favourites ?? []),
+            ...(selection?.optionsRecent ?? []),
+          ]}
+          collapsed={selection?.shortcutsCollapsed === true}
+          onCollapse={() =>
+            update({
+              selection: {
+                ...selection,
+                shortcutsCollapsed: !selection?.shortcutsCollapsed,
+              },
+            })
+          }
+          onSelect={(item) =>
+            pick(
+              item,
+              "straddle",
+              (selection?.optionsRecent ?? []).some((i) => i.key === item.key),
+            )
+          }
+          onSearch={() => openSearch()}
+        />
+      )}
       <div
         className="body"
         style={
@@ -712,9 +993,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                 <Mark item={active} />
                 <div className="min-w-0">
                   <button
-                    className="identifier"
-                    onClick={() => setModal("search")}
+                    className="identifier chart-instrument-trigger"
+                    aria-label={"Search instruments · " + active.symbol}
+                    aria-haspopup="dialog"
+                    onClick={() => openSearch()}
                   >
+                    <Search aria-hidden />
                     <h1>{active.symbol}</h1>
                     <ChevronDown />
                     <small>
@@ -731,6 +1015,23 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                       : ""}
                   </div>
                 </div>
+                <button
+                  className="chart-link icon"
+                  type="button"
+                  aria-pressed={linked}
+                  title={
+                    linked
+                      ? "Linked views · click to unlink"
+                      : "Independent views · click to link using this instrument"
+                  }
+                  aria-label={
+                    linked ? "Chart views linked" : "Chart views independent"
+                  }
+                  onClick={changeLink}
+                >
+                  {linked ? <Link2 /> : <Unlink />}
+                  <span>{linked ? "Linked" : "Independent"}</span>
+                </button>
                 <button
                   className={"icon save " + (inList ? "saved" : "")}
                   aria-label={
@@ -758,13 +1059,45 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               </div>
             </div>
           )}
-          {scannerMode ? null : premiumMode ? (
+          {optionsMode &&
+            !optionChoice.loading &&
+            active.key !== desired.key &&
+            !optionChoice.item &&
+            fallbackValid && (
+              <p className="chart-selection-status" role="status">
+                {optionChoice.failed
+                  ? "Couldn’t check contracts for "
+                  : "No eligible options for "}
+                {desired.symbol}. Showing {active.symbol}.
+                {optionChoice.failed && (
+                  <button onClick={optionChoice.retry}>Retry</button>
+                )}
+              </p>
+            )}
+          {scannerMode ? null : optionsMode &&
+            (!canOpenOptions || optionChoice.loading) &&
+            !sharedPair ? (
+            <div className="empty chart-selection-status" role="status">
+              {optionChoice.loading
+                ? "Checking eligible options for " + desired.symbol + "…"
+                : optionChoice.failed
+                  ? "Couldn’t check options for " + desired.symbol + "."
+                  : "No eligible option pair for " + desired.symbol + "."}
+              {optionChoice.failed && (
+                <button onClick={optionChoice.retry}>Retry</button>
+              )}
+              <button onClick={() => openSearch()}>Choose instrument</button>
+            </div>
+          ) : premiumMode ? (
             <PremiumView
               user={user?.id ?? "local"}
               key={active.key + ":" + pairRevision}
               active={active}
+              onLiveSpot={recordSpot}
+              savedPairs={pairs}
+              pairDefaults={pair}
               dark={dark}
-              onSearch={() => setModal("search")}
+              onSearch={() => openSearch()}
               display={display}
               perspective={perspective}
               onWatch={(layout: Layout, matched?: number) => {
@@ -779,15 +1112,43 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               setPair={setPair}
               time={currentPair ? pairTime : undefined}
               setTime={setPairTime}
-              pick={pick}
+              pick={(item) => pick(item, "straddle", true)}
               layouts={state.layouts ?? {}}
               save={(layouts) => update({ layouts })}
               notify={notify}
             />
           ) : oiMode ? (
             <OpenInterestView
-              initialExpiry={currentPair?.expiry}
-              initialTime={currentPair ? pairTime : undefined}
+              initialExpiry={
+                (linked ? currentPair?.expiry : undefined) ??
+                (selection?.oi?.instrumentKey === active.key
+                  ? selection.oi.expiry
+                  : undefined)
+              }
+              initialTime={
+                linked && currentPair
+                  ? pairTime
+                  : selection?.oi?.instrumentKey === active.key
+                    ? selection.oi.time
+                    : undefined
+              }
+              onContext={(expiry, time) =>
+                app.setWorkspace((old) => {
+                  const before = old?.selection?.oi;
+                  return old &&
+                    (before?.instrumentKey !== active.key ||
+                      before.expiry !== expiry ||
+                      before.time !== time)
+                    ? {
+                        ...old,
+                        selection: {
+                          ...old.selection,
+                          oi: { instrumentKey: active.key, expiry, time },
+                        },
+                      }
+                    : old;
+                })
+              }
               onPair={(expiry, strike, time) =>
                 openPair(
                   active,
@@ -810,7 +1171,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               quote={quote}
               display={display}
               setDisplay={setDisplay}
-              onSearch={() => setModal("search")}
+              onSearch={() => openSearch()}
             />
           ) : (
             <>
@@ -1267,7 +1628,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                 <button
                   className="add icon"
                   aria-label="Add instrument"
-                  onClick={() => setModal("search")}
+                  onClick={() => openSearch(undefined, true)}
                 >
                   <Plus />
                 </button>
@@ -1364,9 +1725,12 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               )}
               <div className="watch" ref={watch}>
                 {!list.length && (
-                  <button className="empty" onClick={() => setModal("search")}>
+                  <button
+                    className="empty"
+                    onClick={() => openSearch(undefined, true)}
+                  >
                     <Plus />
-                    Add your first stock
+                    Add your first instrument
                   </button>
                 )}
                 {list.length > 0 && !ordered.length && (
@@ -1403,9 +1767,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                       <button
                         className="watch-row"
                         onClick={() => {
-                          pick(item);
-                          if (scannerMode)
-                            window.history.pushState(null, "", "/straddle");
+                          pick(item, scannerMode ? "straddle" : chartView);
                         }}
                         aria-pressed={item.key === active.key}
                       >
@@ -1532,13 +1894,35 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         <Finder
           list={list}
           toggle={toggle}
-          options={oiMode}
+          options={oiMode && !searchContext?.membership}
+          initialQuery={searchContext?.query}
+          membership={searchContext?.membership}
+          anchor={searchAnchor.current}
+          recent={
+            oiMode && !searchContext?.membership
+              ? selection?.optionsRecent
+              : selection?.recent
+          }
+          favourites={selection?.favourites ?? []}
+          onFavourite={favourite}
+          quotes={quotes}
+          chooseLocal={(item) => {
+            if (searchContext?.membership) toggle(item);
+            else
+              pick(
+                item,
+                scannerMode ? "straddle" : chartView,
+                (selection?.optionsRecent ?? []).some(
+                  (i) => i.key === item.key,
+                ),
+              );
+          }}
           choose={(item) => {
-            setPair(undefined);
-            setPairTime(undefined);
-            remountPair((n) => n + 1);
-            pick(item);
-            if (scannerMode) window.history.pushState(null, "", "/straddle");
+            if (searchContext?.membership) {
+              toggle(item);
+              return;
+            }
+            pick(item, scannerMode ? "straddle" : chartView, oiMode);
           }}
           close={() => setModal(null)}
         />

@@ -20,6 +20,9 @@ export async function market<T>(
       cache: "no-store",
     },
   );
-  if (!result.ok) throw Error("Market data unavailable");
+  if (!result.ok)
+    throw Object.assign(Error("Market data unavailable"), {
+      status: result.status,
+    });
   return result.json();
 }

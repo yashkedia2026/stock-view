@@ -35,6 +35,7 @@ type Props = DisplayProps & {
   quote?: Quote;
   onSearch: () => void;
   onPair?: (expiry: string, strike: number, time?: number) => void;
+  onContext?: (expiry: string, time?: number) => void;
   initialExpiry?: string;
   initialTime?: number;
 };
@@ -136,6 +137,7 @@ export default function OpenInterestView({
   quote,
   onSearch,
   onPair,
+  onContext,
   initialExpiry,
   initialTime,
   display,
@@ -200,7 +202,11 @@ export default function OpenInterestView({
           display,
           setDisplay,
           onPair,
-          initialTime,
+          onContext,
+          initialTime:
+            !initialExpiry || initialExpiry === chain.date
+              ? initialTime
+              : undefined,
           compareExpiry,
           setCompareExpiry,
         }}
@@ -227,6 +233,7 @@ function ExpiryView({
   dates,
   setExpiry,
   onPair,
+  onContext,
   initialTime,
   compareExpiry,
   setCompareExpiry,
@@ -238,6 +245,7 @@ function ExpiryView({
     dates: Expiry[];
     setExpiry: (date: string) => void;
     onPair?: (expiry: string, strike: number, time?: number) => void;
+    onContext?: Props["onContext"];
     initialTime?: number;
     compareExpiry?: string;
     setCompareExpiry?: (date: string) => void;
@@ -379,6 +387,7 @@ function ExpiryView({
             onChange={(e) => {
               if (e.target.value === compareExpiry) setCompareExpiry?.("");
               setExpiry(e.target.value);
+              onContext?.(e.target.value);
             }}
           >
             {dates.map((d) => (
@@ -836,6 +845,7 @@ function ExpiryView({
               aria-valuetext={clock(end) + " IST"}
               onChange={(e) => {
                 const time = +e.target.value;
+                onContext?.(chain.date, time === latest ? undefined : time);
                 setSelection(
                   time === latest
                     ? undefined
@@ -860,7 +870,10 @@ function ExpiryView({
             </span>
             <button
               disabled={replay == null}
-              onClick={() => setSelection(undefined)}
+              onClick={() => {
+                setSelection(undefined);
+                onContext?.(chain.date);
+              }}
             >
               Latest
             </button>

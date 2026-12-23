@@ -2,16 +2,17 @@
 
 Reviewed against the local workspace on 23 December 2026. A checked item means the feature exists in local code. Production availability has not been checked. An empty box means the feature or verification step remains open.
 
-**Where to resume** — R1–R6 are implemented locally. The next planned work is the [live Straddle workspace and instrument selection plan](work/straddle-workspace-plan.md). Start with S1 and the S2 feed checks. Verify cross-device restoration under V5 and broker coverage under O2.6. Continue V1 and V3 before increasing broker traffic.
+**Where to resume** — R1–R6 and the local S1–S5 workspace changes are implemented. Continue S6 with V1, V3 and V5 before rollout. Verify broker coverage under O2.6. See the [live Straddle workspace plan](work/straddle-workspace-plan.md) for the acceptance checklist.
 
-## Live Straddle workspace · Planned
+## Live Straddle workspace · 23 December 2026
 
-- [ ] **S1** Direct chart selector, recent instruments, favourites, keyboard navigation and linked or independent views.
-- [ ] **S2** Fixed 3-second active-pair quotes, freshness checks, forming candle and live alert evaluation. Validate broker capacity and shared-session behaviour before rollout.
-- [ ] **S3** Interactive ATM ±5 strike table, distinct strike markers, desktop layouts and mobile Chart, Chain and Insights views.
-- [ ] **S4** Premium summary, simultaneous overlays, decay analysis and spike history.
-- [ ] **S5** Collapsible premium quick-switch bar and multi-panel performance checks.
-- [ ] **S6** Responsive, accessibility, data integrity, cross-device and live acceptance checks. Record deployment separately.
+- [x] **S1** Direct chart search, keyboard navigation, favourites, recents, optional watchlist and linked or independent instruments.
+- [x] **S2** Active pair and reference target 3 seconds through an authenticated, separately cached quote batch. Forming candles use matched observations. Confirmed minutes refresh every 60 seconds. Live alerts pause on stale legs, replay and hidden tabs. The provisional limits are 15 seconds of age, 6 seconds of leg skew and 2 seconds of clock lead. Verify them with Eureka.
+- [x] **S3** Desktop Chart + Table, Chart only and Table only. Mobile Chart, Chain and Insights tabs. ATM ±5 includes distinct selected, ATM, range minimum and OI markers. Visible neighbours target 5 seconds and OI 30 seconds. Replay shows the selected pair only.
+- [x] **S4** Live summary, simultaneous studies, 1/3/5/15/30 minute charts, custom decay baseline, strangle offsets, foreground levels and spike rules with second-level history. Live rules and sampled events stay in this browser. Window alerts need uninterrupted samples. Historical comparison still depends on available paired closes.
+- [x] **S5** Collapsible quick switch with up to six visible inactive symbols at 30 seconds. The regular watchlist retains its 10-second target. Compare a saved pair in a second panel with optional stacking and linked cursor/zoom. Four panels remain gated on measured traffic.
+- [x] **S6 · Local checks** — 119 Node tests passed, TypeScript and the webpack production build passed, and git diff whitespace checks passed. Mocked Chrome checks covered keyboard selection from an empty watchlist, linked and independent views, overlay panes, a chart baseline, strike locking, missing quotes, repeated polling, one crossing, delayed PE, replay and Latest. No page overflow at 320, 390, 768, 1024 or 1440 px.
+- [ ] **S6 · Release checks** — Measure actual quote ages, throttling, cache reuse and capacity under multiple viewers with the office application and Excel. Synthetic ATM can require an additional batch. Verify session renewal and close, real exchange coverage, cross-device restore, device and assistive technology behaviour. No live load test, push or deployment occurred.
 
 ## Workspace redesign · Agreed direction
 

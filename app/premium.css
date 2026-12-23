@@ -190,7 +190,7 @@
 }
 .premium-canvas {
   width: 100%;
-  height: clamp(220px, 42dvh, 540px);
+  height: calc(clamp(220px, 42dvh, 540px) + var(--premium-overlay-height, 0px));
 }
 .premium-chart-empty {
   position: absolute;
@@ -410,10 +410,191 @@
     padding-bottom: max(18px, env(safe-area-inset-bottom));
   }
   .premium-canvas {
-    height: clamp(227px, 40dvh, 450px);
+    height: calc(
+      clamp(227px, 44dvh, 450px) + var(--premium-overlay-height, 0px)
+    );
   }
   .premium-second {
     border-inline-start: 0;
     border-top: 1px solid var(--border);
+  }
+}
+
+.pair-workspace[data-split="true"] {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(425px, 1fr);
+}
+.pair-chart,
+.pair-table {
+  min-width: 0;
+}
+.pair-table {
+  padding: 6px;
+}
+.premium .pair-workspace [hidden],
+.premium [hidden] {
+  display: none;
+}
+.pair-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+}
+.pair-tabs button {
+  flex: 1;
+}
+.pair-summary {
+  font-size: 12px;
+  color: var(--muted);
+}
+.pair-summary summary {
+  cursor: pointer;
+}
+.pair-summary > div,
+.study-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px 18px;
+}
+.pair-summary b {
+  display: block;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.study-list {
+  grid-template-columns: 1fr 1fr;
+  margin-block: 18px;
+}
+.study-list label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+}
+.premium .live-alerts input[type="number"] {
+  width: 82px;
+}
+.live-alerts input[name="note"] {
+  width: 126px;
+}
+.live-alerts small {
+  color: var(--muted);
+}
+.live-alerts label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.premium-fullscreen .pair-workspace,
+.premium-fullscreen .pair-chart {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.premium {
+  container-type: inline-size;
+}
+@container (max-width:989px) {
+  .premium-chart-head {
+    flex-wrap: wrap;
+  }
+  .pair-summary {
+    order: 3;
+    flex-basis: 100%;
+  }
+  .premium-chart-head > div:first-child {
+    flex: 1;
+    min-width: 0;
+  }
+  .premium-chart-toolbar {
+    gap: 4px;
+  }
+  .premium-chart-toolbar button {
+    min-height: 35px;
+    padding-inline: 7px;
+  }
+  .pair-table {
+    padding: 2px;
+  }
+  .premium-actions {
+    gap: 5px;
+  }
+  .premium-controls :is(select, button),
+  .pair-tabs button {
+    min-height: 40px;
+  }
+}
+.premium-insights > div {
+  min-width: 0;
+  overflow-x: auto;
+}
+.premium-movement {
+  white-space: nowrap;
+}
+@container (max-width:500px) {
+  .premium-movement {
+    font-size: 11px;
+  }
+  .premium-movement :is(th, td) {
+    padding: 4px 2px;
+  }
+  .premium-chart-toolbar button {
+    min-height: 38px;
+  }
+}
+
+@container (max-width: 580px) {
+  .pair-controls > .premium-field:nth-child(-n + 2),
+  .pair-controls > .premium-icon {
+    order: -1;
+  }
+  .pair-controls > .premium-field:nth-child(1) {
+    flex: 1 1 40%;
+  }
+  .pair-controls > .premium-field:nth-child(2) {
+    flex: 1 1 32%;
+  }
+  .pair-controls .premium-field > span,
+  .premium-kicker .pair-expiry {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .pair-controls .premium-field :is(select, button) {
+    font-size: 13px;
+  }
+  .pair-controls .premium-stepper button {
+    padding-inline: 7px;
+  }
+  .pair-controls .premium-field {
+    min-width: 0;
+  }
+  .pair-controls .premium-strike {
+    flex: 1 1 48%;
+  }
+  .pair-controls .premium-strike:has(select[aria-label="Call strike"]),
+  .pair-controls .premium-strike:has(select[aria-label="Put strike"]) {
+    flex-basis: 100%;
+  }
+  .pair-controls .premium-stepper select {
+    font-weight: 600;
+  }
+  .pair-controls {
+    margin-bottom: 6px;
+  }
+  .premium-chart-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .premium-chart-toolbar > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .premium-chart-toolbar button[aria-pressed]:nth-child(6),
+  .premium-chart-toolbar > span {
+    order: 2;
   }
 }

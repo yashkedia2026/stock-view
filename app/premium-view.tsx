@@ -1,3 +1,8 @@
+import { pairId, type SavedPair } from "../lib/trading-workspace";
+import { useLivePair } from "./use-live-pair";
+import { StrikeTable } from "./strike-table";
+import { averagePremium } from "../lib/premium-chart";
+import { LiveAlerts, stamp } from "./live-alerts";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -8,6 +13,7 @@ import {
   LockKeyhole,
   Maximize,
   Minimize,
+  Search,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -33,6 +39,10 @@ import {
 } from "../lib/display";
 import type { Expiry } from "../lib/option-chain";
 import {
+  atm,
+  premiumIntervals,
+  parsePremiumInterval,
+  freshQuote,
   eligible,
   fixedATM,
   same,
@@ -44,6 +54,7 @@ import {
   clock,
   fmt,
   moveTone,
+  overlayChoices,
   overlays,
   PremiumPlot,
   shortDate,
@@ -56,6 +67,9 @@ import DecayHistory from "./decay-history";
 
 type Props = {
   user: string;
+  savedPairs?: SavedPair[];
+  pairDefaults?: Pick<Layout, "interval" | "candles" | "overlay" | "studies">;
+  onLiveSpot?: (quote?: Quote) => void;
   time?: number;
   setTime: (t?: number) => void;
   active: Instrument;
@@ -64,7 +78,7 @@ type Props = {
   pick: (i: Instrument) => void;
   layouts: Record<string, Layout>;
   save: (next: Record<string, Layout>) => void;
-  notify: (id: string, message: string, t: number) => void;
+  notify: (id: string, message: string, t: number, audible?: boolean) => void;
   dark?: boolean;
   display?: DisplaySettings;
   onSearch: () => void;
@@ -73,7 +87,7 @@ type Props = {
   onMatched: (layout: Layout, time: number) => void;
 };
 
-const dayIntervals = [1, 5, 15];
+const dayIntervals = premiumIntervals;
 const dayLength = 86400;
 const dte = (expiry: string) =>
   (Date.parse(expiry) / 1000 - startDay(nowIST())) / dayLength;
@@ -107,16 +121,17 @@ function shared(): Layout | undefined {
         ? key
         : undefined,
     panel: panel === "spot" || panel === "oi" ? panel : "premium",
-    secondInterval: dayIntervals.includes(Number(q.get("secondInterval")))
-      ? Number(q.get("secondInterval"))
-      : undefined,
+    studies: q
+      .get("studies")
+      ?.split(",")
+      .filter((k) => Object.hasOwn(overlays, k))
+      .join(","),
+    secondInterval: parsePremiumInterval(q.get("secondInterval")),
     syntheticATM: q.get("syntheticATM") === "true",
     compare: q.get("compare") || "",
     follow: q.get("follow") === "true",
     candles: q.get("candles") === "true",
-    interval: dayIntervals.includes(Number(q.get("interval")))
-      ? Number(q.get("interval"))
-      : 1,
+    interval: parsePremiumInterval(q.get("interval")) ?? 1,
   };
 }
 
@@ -171,6 +186,14 @@ function Settings({
 }
 
 export default function PremiumView(props: Props) {
+  const defaults = props.pairDefaults
+    ? {
+        interval: props.pairDefaults.interval,
+        candles: props.pairDefaults.candles,
+        overlay: props.pairDefaults.overlay,
+        studies: props.pairDefaults.studies,
+      }
+    : {};
   const { active, pair, pick, setPair, setTime, onSearch } = props;
   const [events, setEvents] = useState<EventItem[]>([]);
   const [chainResult, setChainResult] = useState<{
@@ -249,7 +272,11 @@ export default function PremiumView(props: Props) {
 
   const result = chainResult?.key === requestKey ? chainResult : undefined;
   const dates = result?.dates;
-  const expiry = selection ?? pair?.expiry ?? dates?.[0]?.date;
+  const expiry =
+    selection ??
+    pair?.expiry ??
+    dates?.find((d) => d.date >= today && eligible(d).length)?.date ??
+    dates?.[0]?.date;
   const chain = dates?.find((d) => d.date === expiry);
   const referenceId = chain?.spot ?? chain?.future;
   const referenceRequest = [requestKey, expiry, referenceId].join("/");
@@ -267,7 +294,7 @@ export default function PremiumView(props: Props) {
         const price = quote?.price;
         const sessionOpen = tradingHours(active.segment);
         const age = nowIST() - (quote?.updated ?? 0);
-        const fresh = !sessionOpen || (age >= -15 && age <= 150);
+        const fresh = !sessionOpen || (age >= -2 && age <= 15);
         if (!controller.signal.aborted)
           setReference({
             request: referenceRequest,
@@ -291,7 +318,12 @@ export default function PremiumView(props: Props) {
   useEffect(() => {
     if (layout || !atmPair) return;
     choose(undefined);
-    setPair({ ...atmPair, instrumentKey: active.key, overlay: "none" });
+    setPair({
+      ...atmPair,
+      instrumentKey: active.key,
+      overlay: "none",
+      ...defaults,
+    });
   }, [layout, atmPair?.expiry, atmPair?.call, active.key, setPair]);
   function selectExpiry(next: string) {
     choose(next);
@@ -316,7 +348,7 @@ export default function PremiumView(props: Props) {
             selectExpiry,
             setVix,
           }}
-          key={chain.date}
+          key={active.key + chain.date}
         />
         <MarketContext
           user={props.user}
@@ -373,9 +405,10 @@ export default function PremiumView(props: Props) {
               aria-label="Choose fixed strike"
               value=""
               onChange={(e) => {
-                setPair(
-                  defaultPair(active, chain.date, Number(e.target.value)),
-                );
+                setPair({
+                  ...defaultPair(active, chain.date, Number(e.target.value)),
+                  ...defaults,
+                });
                 choose(undefined);
               }}
             >
@@ -461,6 +494,8 @@ function Session({
   onMatched,
   user,
   selectExpiry,
+  onLiveSpot,
+  savedPairs = [],
   setVix,
 }: Props & {
   events: EventItem[];
@@ -488,11 +523,52 @@ function Session({
   const [full, setFull] = useState(false);
   const [details, showDetails] = useState<"replay" | "compare" | "alerts">();
   const panel = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  const [tab, setTab] = useState("Chart");
+  const [view, setView] = useState(() => {
+    try {
+      return localStorage.getItem("premium-view-" + user) || "Chart + Table";
+    } catch {
+      return "Chart + Table";
+    }
+  });
+  const chartVisible = full || (wide ? view !== "Table only" : tab === "Chart");
+  const tableVisible =
+    !full && (wide ? view !== "Chart only" : tab === "Chain");
+  const insights = wide || tab === "Insights";
+  useEffect(() => {
+    const container = panel.current!.parentElement!;
+    const observer = new ResizeObserver(([e]) =>
+      setWide(e.contentRect.width >= 990),
+    );
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  const selectedOverlays = useMemo(
+    () =>
+      overlayChoices.filter((k) =>
+        (layout.studies ?? layout.overlay).split(",").includes(k),
+      ),
+    [layout.studies, layout.overlay],
+  );
+  const [strikeQuery, searchStrike] = useState("");
+  const [picking, pickBaseline] = useState(false);
+  useEffect(() => {
+    setCustom(undefined);
+    pickBaseline(false);
+    setRange(undefined);
+    setOtherRange(undefined);
+  }, [layout.call, layout.put, layout.follow, layout.syntheticATM, day]);
+  const [custom, setCustom] = useState<Sample>();
+  const [event, setEvent] = useState<Sample>();
+  const previousStrangle = useRef<Pick<Layout, "call" | "put"> | undefined>(
+    undefined,
+  );
   const sessionDay = cursor == null ? day : dateOf(cursor);
   const change = (patch: Partial<Layout>) =>
     setPair({ ...layout, instrumentKey: active.key, ...patch });
   useEffect(() => {
-    if (layout.overlay !== "vix" || vix !== undefined) return;
+    if (!selectedOverlays.includes("vix") || vix !== undefined) return;
     const controller = new AbortController();
     market<Instrument[]>("indices", {}, controller.signal)
       .then((indices) => {
@@ -506,7 +582,7 @@ function Session({
         if (!controller.signal.aborted) setVix(null);
       });
     return () => controller.abort();
-  }, [layout.overlay, vix, setVix]);
+  }, [selectedOverlays, vix, setVix]);
   useEffect(() => {
     if (layout.call !== layout.put) split(true);
   }, [layout.call, layout.put]);
@@ -527,12 +603,48 @@ function Session({
   }, []);
 
   const series = usePremium(chain, layout, sessionDay, active.segment, vix);
-  const second = dates.find((d) => d.date === layout.compare);
+  const [compareId, setCompareId] = useState("");
+  const [vertical, stack] = useState(false);
+  const other = savedPairs.find(
+    (p) => pairId(p.instrument.key, p.layout) === compareId,
+  );
+  const [external, setExternal] = useState<{ id: string; chain?: Expiry }>();
+  useEffect(() => {
+    if (!other) return;
+    const controller = new AbortController();
+    const { instrument, layout: pair } = other;
+    market<Expiry[]>(
+      "chain",
+      {
+        key: instrument.key,
+        symbol: instrument.symbol,
+        segment: derivativesFor(instrument.segment),
+      },
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted)
+          setExternal({
+            id: compareId,
+            chain: result.find((d) => d.date === pair.expiry),
+          });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setExternal({ id: compareId });
+      });
+    return () => controller.abort();
+  }, [compareId, other?.instrument.key, other?.layout.expiry]);
+  const second = other
+    ? external?.id === compareId
+      ? external.chain
+      : undefined
+    : dates.find((d) => d.date === layout.compare);
+  const secondSegment = other?.instrument.segment ?? active.segment;
   const compare = usePremium(
-    second ?? (compareDay ? chain : undefined),
-    layout,
+    second ?? (compareDay && !other ? chain : undefined),
+    other?.layout ?? layout,
     compareDay || sessionDay,
-    active.segment,
+    secondSegment,
     vix,
   );
   const all = series.rows;
@@ -542,7 +654,55 @@ function Session({
     () => (cursor === undefined ? all : all.filter((r) => r.time <= cursor)),
     [all, cursor],
   );
-  const last = rows.at(-1);
+  const valid = layout.follow
+    ? !!(chain.spot ?? chain.future)
+    : chain.strikes.some((s) => s.strike === layout.call && s.CE) &&
+      chain.strikes.some((s) => s.strike === layout.put && s.PE);
+  const live = valid && cursor == null && sessionDay === today;
+  const inSession = live && tradingHours(active.segment);
+  const feed = useLivePair(chain, layout, active.segment, live);
+  const sample = inSession ? feed?.samples.at(-1) : undefined;
+  const confirmed = rows.at(-1);
+  const stale =
+    !!feed?.issue ||
+    !!(
+      sample &&
+      (nowIST() - sample.time > 15 ||
+        (confirmed && sample.time < confirmed.time + 60))
+    );
+  const fresh = !!sample && !stale;
+  const snapshot =
+    event &&
+    event.time === cursor &&
+    event.call === layout.call &&
+    event.put === layout.put
+      ? event
+      : undefined;
+  const last =
+    snapshot ??
+    (sample && (!confirmed || sample.time >= confirmed.time + 60)
+      ? sample
+      : confirmed);
+  const matched =
+    confirmed && last && same(last, confirmed) ? confirmed : undefined;
+  const ref = chain.spot ?? chain.future;
+  const quote = ref && inSession ? feed?.quotes[ref] : undefined;
+  const spot = freshQuote(quote, nowIST()) ? quote : undefined;
+  useEffect(() => {
+    if (ref === active.key) onLiveSpot?.(spot);
+  }, [spot, ref, active.key, onLiveSpot]);
+  useEffect(() => () => onLiveSpot?.(), [onLiveSpot]);
+  const spotATM = atmFor(
+    spot?.price ?? (!inSession ? (last?.spot ?? last?.future) : undefined),
+  );
+  const syntheticATM =
+    feed?.syntheticStrike ??
+    atmFor(!inSession || fresh ? last?.synthetic : undefined);
+  function atmFor(price?: number) {
+    return price ? atm(chain, price)?.strike : undefined;
+  }
+  const currentATM =
+    layout.follow && layout.syntheticATM ? syntheticATM : spotATM;
   useEffect(() => {
     if (sessionDay === today && latest && !series.failed)
       onMatched({ ...layout, instrumentKey: active.key }, latest.time);
@@ -589,14 +749,42 @@ function Session({
   const oiLabel = oiUnit === "Lots" ? "lots" : "qty";
   const count = (value: number | undefined) =>
     countIn(value, oiUnit, chain.lotSize, commodityLots);
-  const overlayLabel =
-    layout.overlay === "oi"
-      ? "Combined OI · " + oiLabel
-      : layout.overlay === "oiChange"
-        ? "1m OI change · " + oiLabel
-        : overlays[layout.overlay as keyof typeof overlays];
   const available = eligible(chain);
   const actualCall = layout.follow ? last?.call : layout.call;
+  function selectPair(strike: number) {
+    if (strangle)
+      previousStrangle.current = { call: layout.call, put: layout.put };
+    split(false);
+    change({ call: strike, put: strike, follow: false });
+    setEvent(undefined);
+    setCustom(undefined);
+  }
+  useEffect(() => {
+    function step(e: KeyboardEvent) {
+      if (
+        layout.follow ||
+        strangle ||
+        e.isComposing ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        !["[", "]"].includes(e.key) ||
+        document.querySelector('[role="dialog"]') ||
+        (e.target as HTMLElement)?.closest?.(
+          "input,textarea,select,[contenteditable=true]",
+        )
+      )
+        return;
+      const i = available.findIndex((s) => s.strike === layout.call);
+      const next = available[i + (e.key === "]" ? 1 : -1)];
+      if (i >= 0 && next) {
+        e.preventDefault();
+        selectPair(next.strike);
+      }
+    }
+    document.addEventListener("keydown", step);
+    return () => document.removeEventListener("keydown", step);
+  });
   function strikeControl(side: "call" | "put") {
     const candidates = strangle
       ? chain.strikes.filter((s) => (side === "call" ? s.CE : s.PE))
@@ -622,6 +810,41 @@ function Session({
             >
               <ChevronLeft size={16} />
             </button>
+            <Settings
+              title={"Find " + label.toLowerCase()}
+              trigger={
+                <button aria-label={"Search " + label.toLowerCase()}>
+                  <Search size={15} />
+                </button>
+              }
+            >
+              <input
+                aria-label="Strike search"
+                autoFocus
+                inputMode="decimal"
+                placeholder="Enter strike"
+                value={strikeQuery}
+                onChange={(e) => searchStrike(e.target.value)}
+              />
+              <div className="premium-actions">
+                {candidates
+                  .filter((s) =>
+                    String(s.strike).includes(strikeQuery.replaceAll(",", "")),
+                  )
+                  .slice(0, 60)
+                  .map((s) => (
+                    <Dialog.Close
+                      key={s.strike}
+                      onClick={() => {
+                        setStrike(s.strike);
+                        searchStrike("");
+                      }}
+                    >
+                      {s.strike}
+                    </Dialog.Close>
+                  ))}
+              </div>
+            </Settings>
             <select
               aria-label={label}
               disabled={layout.follow}
@@ -652,13 +875,32 @@ function Session({
     );
   }
 
-  const run = rows.slice(rows.findLastIndex((r) => last && !same(last, r)) + 1);
-  const base = run[0];
+  const average = useMemo(
+    () => averagePremium(rows, last, feed?.samples),
+    [rows, last, feed?.samples],
+  );
+  const run =
+    last && average == null
+      ? []
+      : rows.slice(rows.findLastIndex((r) => last && !same(last, r)) + 1);
+  const base =
+    custom &&
+    last &&
+    same(custom, last) &&
+    run.some((r) => r.time === custom.time)
+      ? custom
+      : run[0];
   const points = run.map((r) => r.premium);
+  if (last && sample === last && feed) {
+    const sinceSwitch = feed.samples.findLastIndex((r) => !same(last, r));
+    for (const r of feed.samples.slice(sinceSwitch + 1))
+      if (!base || r.time >= base.time) points.push(r.premium);
+  }
+  const high = points.length ? Math.max(...points) : undefined;
   const move = last && base ? last.premium - base.premium : undefined;
   const percent =
     move != null && base?.premium ? (100 * move) / base.premium : undefined;
-  const current = cursor ?? latest?.time;
+  const current = cursor ?? last?.time;
   const left =
     first && latest
       ? Math.max(first.time, zoom && current != null ? current - zoom * 60 : 0)
@@ -672,7 +914,7 @@ function Session({
     ? (Date.parse(compareDay) - Date.parse(sessionDay)) / 1000
     : 0;
   const metric = layout.panel ?? "premium";
-  const extra = metric !== "premium" && !second && !compareDay;
+  const extra = metric !== "premium" && !second && !other && !compareDay;
   const secondRows = useMemo(() => {
     const samples = extra
       ? rows
@@ -688,7 +930,7 @@ function Session({
               r.oi,
               oiUnit,
               second ? second.lotSize : chain.lotSize,
-              commodityLots,
+              commodity(secondSegment),
             )
           : r[metric];
       return v == null ? [] : [{ ...r, premium: v }];
@@ -705,17 +947,18 @@ function Session({
     oiUnit,
     chain.lotSize,
     second,
-    commodityLots,
+    secondSegment,
   ]);
   const secondLayout = useMemo(
     () => ({
-      ...layout,
+      ...(other?.layout ?? layout),
       expiry: second?.date ?? chain.date,
       interval: layout.secondInterval ?? layout.interval,
-      overlay: metric === "premium" ? layout.overlay : "none",
+      overlay:
+        metric === "premium" ? (other?.layout ?? layout).overlay : "none",
       candles: metric === "premium" && layout.candles,
     }),
-    [layout, second?.date, chain.date, metric],
+    [layout, other, second?.date, chain.date, metric],
   );
   const secondDomain = useMemo(
     () =>
@@ -724,22 +967,20 @@ function Session({
         : [secondRows[0]?.time ?? 0, secondRows.at(-1)?.time ?? 0],
     [synced, domain, delta, first, secondRows],
   );
-  const valid = layout.follow
-    ? !!referenceId
-    : chain.strikes.some((s) => s.strike === layout.call && s.CE) &&
-      chain.strikes.some((s) => s.strike === layout.put && s.PE);
-  const inSession = sessionDay === today && tradingHours(active.segment);
   const freshness =
     cursor != null
       ? "Replay"
       : sessionDay !== today
         ? "Historical"
-        : !inSession
-          ? "Outside regular hours"
-          : series.failed || (latest && nowIST() - latest.time > 150)
-            ? "Delayed"
-            : "Minute closes";
-
+        : !valid
+          ? "Unavailable"
+          : !inSession
+            ? "Market closed"
+            : stale
+              ? "Delayed · " + (feed?.issue ?? "stale")
+              : fresh
+                ? "● Live · 3s"
+                : "Loading live quotes";
   function pin() {
     if (last) {
       change({ follow: false, call: last.call, put: last.put });
@@ -747,7 +988,11 @@ function Session({
     }
   }
   function switchStrategy(next: boolean) {
+    if (!next && strangle)
+      previousStrangle.current = { call: layout.call, put: layout.put };
     split(next);
+    if (next && previousStrangle.current)
+      return change({ ...previousStrangle.current, follow: false });
     if (next && layout.follow && last)
       change({ follow: false, call: last.call, put: last.put });
     else if (next) change({ follow: false });
@@ -769,7 +1014,7 @@ function Session({
   }
   return (
     <>
-      <header className="premium-controls">
+      <header className="premium-controls pair-controls">
         <ExpirySelect
           dates={dates}
           expiry={chain.date}
@@ -802,6 +1047,49 @@ function Session({
           strikeControl("call")
         )}
         {strangle && strikeControl("put")}
+        {strangle ? (
+          <select
+            aria-label="Symmetric strangle offsets"
+            value=""
+            onChange={(e) => {
+              const i = available.findIndex((s) => s.strike === currentATM),
+                n = +e.target.value;
+              if (n && available[i + n] && available[i - n])
+                change({
+                  call: available[i + n].strike,
+                  put: available[i - n].strike,
+                  follow: false,
+                });
+            }}
+          >
+            <option value="">Offsets</option>
+            {[1, 2, 3, 5].map((n) => (
+              <option
+                key={n}
+                value={n}
+                disabled={
+                  currentATM == null ||
+                  !available[
+                    available.findIndex((s) => s.strike === currentATM) - n
+                  ] ||
+                  !available[
+                    available.findIndex((s) => s.strike === currentATM) + n
+                  ]
+                }
+              >
+                ATM ±{n}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <button
+            onClick={() => currentATM != null && selectPair(currentATM)}
+            disabled={currentATM == null}
+            title="Lock current ATM"
+          >
+            ATM
+          </button>
+        )}
         <label className="premium-field">
           <span>Tracking</span>
           <select
@@ -833,23 +1121,6 @@ function Session({
           }
         >
           <div className="premium-settings-fields">
-            <label>
-              Overlay
-              <select
-                value={layout.overlay}
-                onChange={(e) => change({ overlay: e.target.value })}
-              >
-                {Object.entries(overlays).map(([key, value]) => (
-                  <option value={key} key={key}>
-                    {key === "oi"
-                      ? "Combined OI · " + oiLabel
-                      : key === "oiChange"
-                        ? "1m OI change · " + oiLabel
-                        : value}
-                  </option>
-                ))}
-              </select>
-            </label>
             <label>
               Chart style
               <select
@@ -896,16 +1167,17 @@ function Session({
             )}
           </div>
           <p>
-            Premium uses completed paired minute closes. Candle highs and lows
-            are sampled from those closes. Gaps show missing or unmatched legs.
+            Provisional candles use paired samples every 3s. Completed minutes
+            use paired closes. Sampled highs and lows may miss short spikes.
+            Gaps show missing or unmatched legs.
           </p>
-          {layout.overlay.toLowerCase().includes("vwap") && (
+          {selectedOverlays.some((k) => k.toLowerCase().includes("vwap")) && (
             <p>VWAP uses reported minute volume to weight leg closes.</p>
           )}
-          {layout.overlay === "synthetic" && (
+          {selectedOverlays.includes("synthetic") && (
             <p>Synthetic future uses strike + CE − PE, excluding financing.</p>
           )}
-          {layout.overlay === "future" && (
+          {selectedOverlays.includes("future") && (
             <p>Future expiry {chain.futureExpiry ?? "unavailable"}</p>
           )}
           <div className="premium-actions">
@@ -956,8 +1228,23 @@ function Session({
             <span role="status">{status}</span>
           </div>
         </Settings>
+        {wide && (
+          <select
+            aria-label="Workspace layout"
+            value={view}
+            onChange={(e) => {
+              setView(e.target.value);
+              try {
+                localStorage.setItem("premium-view-" + user, e.target.value);
+              } catch {}
+            }}
+          >
+            {["Chart + Table", "Chart only", "Table only"].map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+        )}
       </header>
-
       <div
         className={full ? "premium-card premium-fullscreen" : "premium-card"}
         ref={panel}
@@ -973,7 +1260,12 @@ function Session({
                 )}
                 {layout.follow ? "Follow ATM" : "Fixed pair"}
               </span>
-              <span>{shortDate(chain.date)} expiry</span>
+              <span className="pair-expiry">
+                {shortDate(chain.date)} expiry
+              </span>
+              {snapshot && (
+                <span>Recorded sample · chart shows minute closes</span>
+              )}
               {layout.follow && (
                 <span>
                   {layout.syntheticATM
@@ -983,18 +1275,26 @@ function Session({
                       : "Contract future"}
                 </span>
               )}
-              <span>
+              <span data-tone={fresh ? "positive" : undefined}>
                 {freshness}
-                {last ? " · " + clock(last.time) + " IST" : ""}
+                {last
+                  ? " · " +
+                    stamp(last.time) +
+                    " IST" +
+                    (last === confirmed ? " close" : "")
+                  : ""}
               </span>
             </div>
-            <div className="premium-value">
+            <div
+              className="premium-value"
+              style={{ opacity: stale && inSession ? 0.65 : 1 }}
+            >
               <strong>
                 {fmt(last?.premium)} <small>pts</small>
               </strong>
               {move != null && (
                 <span data-tone={moveTone(move, perspective)}>
-                  {signed(move)} ({signed(percent)}%)
+                  {signed(move)} ({signed(percent)}%) since {clock(base.time)}
                 </span>
               )}
             </div>
@@ -1009,6 +1309,32 @@ function Session({
               </div>
             )}
           </div>
+          <details className="pair-summary" open={wide}>
+            <summary>Details · {dte(chain.date)} DTE</summary>
+            <div>
+              {[
+                [
+                  chain.spot ? "Spot" : "Future",
+                  fmt(spot?.price ?? last?.spot ?? last?.future),
+                ],
+                ["Synthetic ≈", fmt(last?.synthetic)],
+                ["ATM", currentATM == null ? "—" : integer.format(currentATM)],
+                ["Average", fmt(average)],
+                ["CE + PE VWAP", fmt(matched?.vwap)],
+                [
+                  "Pair OI · " + oiLabel,
+                  count(matched?.oi) == null
+                    ? "—"
+                    : formatCount(count(matched?.oi), counts.format),
+                ],
+              ].map(([k, v]) => (
+                <span key={k}>
+                  {k}
+                  <b>{v}</b>
+                </span>
+              ))}
+            </div>
+          </details>
           <div className="premium-chart-actions">
             <button
               className="premium-icon"
@@ -1030,112 +1356,245 @@ function Session({
             </button>
           </div>
         </div>
-        <div className="premium-chart-toolbar" aria-label="Chart timeframe">
-          {dayIntervals.map((interval) => (
-            <button
-              key={interval}
-              aria-pressed={layout.interval === interval}
-              onClick={() => {
-                setRange(undefined);
-                change({ interval });
-              }}
-            >
-              {interval}m
-            </button>
-          ))}
-          <span>
-            {sessionDay === today ? "Today" : shortDate(sessionDay)} · IST
-          </span>
-          {series.failed && all.length > 0 && (
-            <button onClick={series.retry}>Refresh failed · Retry</button>
-          )}
-          {layout.overlay !== "none" && (
-            <span className="premium-overlay-label">{overlayLabel}</span>
-          )}
-        </div>
-        {!valid ? (
-          <div className="premium-empty" role="status">
-            Contract unavailable. Select a listed strike or expiry.
-          </div>
-        ) : series.failed && !all.length ? (
-          <div className="premium-empty" role="status">
-            <p>Unable to load premium history.</p>
-            <button onClick={series.retry}>Retry history</button>
-          </div>
-        ) : series.loading ? (
-          <div className="premium-empty" role="status">
-            Matching paired minute closes…
-          </div>
-        ) : (
-          <div className="premium-grid">
-            <PremiumPlot
-              {...{
-                layout,
-                hover,
-                setHover,
-                domain,
-                events,
-                dark,
-                perspective,
-              }}
-              rows={plotRows}
-              oiUnit={oiLabel}
-              oiDivisor={
-                oiUnit === "Lots" && !commodityLots ? chain.lotSize : undefined
-              }
-              range={synced ? otherRange : undefined}
-              onRange={(next) => setRange(next ?? undefined)}
-            />
-            {(second || compareDay || extra) && (
-              <div className="premium-second">
-                <p>
-                  {metric === "premium"
-                    ? "Premium"
-                    : metric === "spot"
-                      ? "Spot"
-                      : "Combined OI"}{" "}
-                  · {shortDate(second?.date ?? chain.date)} expiry ·{" "}
-                  {shortDate(compareDay || sessionDay)} session
-                </p>
+        {!wide && !full && (
+          <nav className="pair-tabs" aria-label="Straddle views">
+            {["Chart", "Chain", "Insights"].map((t) => (
+              <button
+                key={t}
+                aria-pressed={tab === t}
+                onClick={() => setTab(t)}
+              >
+                {t}
+              </button>
+            ))}
+          </nav>
+        )}
+        <div
+          className="pair-workspace"
+          data-split={chartVisible && tableVisible}
+        >
+          <div hidden={!chartVisible} className="pair-chart">
+            <div className="premium-chart-toolbar" aria-label="Chart timeframe">
+              {dayIntervals.map((interval) => (
+                <button
+                  key={interval}
+                  aria-pressed={layout.interval === interval}
+                  onClick={() => {
+                    setRange(undefined);
+                    change({ interval });
+                  }}
+                >
+                  {interval}m
+                </button>
+              ))}
+              <button
+                disabled={!run.length}
+                aria-pressed={picking}
+                onClick={() =>
+                  custom ? setCustom(undefined) : pickBaseline(!picking)
+                }
+              >
+                {custom
+                  ? "Reset baseline"
+                  : picking
+                    ? "Tap a close"
+                    : "Set baseline"}
+              </button>
+              <span>
+                {sessionDay === today ? "Today" : shortDate(sessionDay)} · IST
+              </span>
+              {series.failed && all.length > 0 && (
+                <button onClick={series.retry}>Refresh failed · Retry</button>
+              )}
+              <button
+                aria-pressed={layout.candles}
+                onClick={() => change({ candles: !layout.candles })}
+              >
+                {layout.candles ? "Candles" : "Line"}
+              </button>
+              <Settings
+                title="Overlays"
+                trigger={
+                  <button>Overlays {selectedOverlays.length || ""}</button>
+                }
+              >
+                <div className="study-list">
+                  {overlayChoices.map((k) => (
+                    <label key={k}>
+                      <input
+                        type="checkbox"
+                        checked={selectedOverlays.includes(k)}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...selectedOverlays, k]
+                            : selectedOverlays.filter((v) => v !== k);
+                          change({
+                            overlay: next[0] ?? "none",
+                            studies: next.join(","),
+                          });
+                        }}
+                      />
+                      {overlays[k].replace("qty", oiLabel)}
+                    </label>
+                  ))}
+                </div>
+                <button
+                  onClick={() =>
+                    change({ overlay: "none", studies: undefined })
+                  }
+                >
+                  Premium only
+                </button>
+              </Settings>
+            </div>
+            {!valid ? (
+              <div className="premium-empty" role="status">
+                Contract unavailable. Select a listed strike or expiry.
+              </div>
+            ) : series.failed && !all.length && !sample ? (
+              <div className="premium-empty" role="status">
+                <p>Unable to load premium history.</p>
+                <button onClick={series.retry}>Retry history</button>
+              </div>
+            ) : series.loading && !sample ? (
+              <div className="premium-empty" role="status">
+                Matching paired minute closes…
+              </div>
+            ) : (
+              <div
+                className="premium-grid"
+                style={
+                  vertical
+                    ? { gridTemplateColumns: "minmax(0,1fr)" }
+                    : undefined
+                }
+              >
                 <PremiumPlot
-                  metric={metric}
-                  events={events}
-                  layout={secondLayout}
-                  dark={dark}
-                  perspective={perspective}
-                  hover={
-                    synced
-                      ? hover == null
-                        ? undefined
-                        : hover + delta
-                      : otherHover
+                  {...{
+                    layout,
+                    hover,
+                    setHover,
+                    domain,
+                    events,
+                    dark,
+                    perspective,
+                  }}
+                  rows={plotRows}
+                  onBaseline={
+                    picking
+                      ? (r) => {
+                          if (run.includes(r)) {
+                            setCustom(r);
+                            pickBaseline(false);
+                          }
+                        }
+                      : undefined
                   }
-                  setHover={(t) =>
-                    synced
-                      ? setHover(t == null ? undefined : t - delta)
-                      : setOtherHover(t)
-                  }
-                  rows={secondRows}
+                  baselineTime={custom?.time}
+                  liveSamples={inSession ? feed?.samples : undefined}
+                  averageRows={rows}
+                  selectedOverlays={selectedOverlays}
+                  sessionOpen={commodityLots ? 32400 : 33300}
+                  countFormat={counts.format}
                   oiUnit={oiLabel}
                   oiDivisor={
                     oiUnit === "Lots" && !commodityLots
-                      ? (second?.lotSize ?? chain.lotSize)
+                      ? chain.lotSize
                       : undefined
                   }
-                  domain={secondDomain}
-                  range={synced ? shiftRange(range, delta) : undefined}
-                  onRange={(next) =>
-                    setOtherRange(
-                      synced && next ? shiftRange(next, -delta) : undefined,
-                    )
-                  }
+                  range={synced ? otherRange : undefined}
+                  onRange={(next) => setRange(next ?? undefined)}
                 />
+                {(second || (!other && compareDay) || extra) && (
+                  <div className="premium-second">
+                    <p>
+                      {other?.instrument.symbol}{" "}
+                      {metric === "premium"
+                        ? "Premium"
+                        : metric === "spot"
+                          ? "Spot"
+                          : "Combined OI"}{" "}
+                      · {shortDate(second?.date ?? chain.date)} expiry ·{" "}
+                      {shortDate(compareDay || sessionDay)} session
+                    </p>
+                    <PremiumPlot
+                      sessionOpen={commodity(secondSegment) ? 32400 : 33300}
+                      metric={metric}
+                      events={events}
+                      layout={secondLayout}
+                      dark={dark}
+                      perspective={perspective}
+                      hover={
+                        synced
+                          ? hover == null
+                            ? undefined
+                            : hover + delta
+                          : otherHover
+                      }
+                      setHover={(t) =>
+                        synced
+                          ? setHover(t == null ? undefined : t - delta)
+                          : setOtherHover(t)
+                      }
+                      rows={secondRows}
+                      countFormat={counts.format}
+                      oiUnit={oiLabel}
+                      oiDivisor={
+                        oiUnit === "Lots" && !commodity(secondSegment)
+                          ? (second?.lotSize ?? chain.lotSize)
+                          : undefined
+                      }
+                      domain={secondDomain}
+                      range={synced ? shiftRange(range, delta) : undefined}
+                      onRange={(next) =>
+                        setOtherRange(
+                          synced && next ? shiftRange(next, -delta) : undefined,
+                        )
+                      }
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
+          <div hidden={!tableVisible} className="pair-table">
+            <StrikeTable
+              chain={chain}
+              segment={active.segment}
+              visible={tableVisible}
+              live={inSession}
+              atm={currentATM}
+              spotATM={spotATM}
+              syntheticATM={syntheticATM}
+              referenceLabel={
+                layout.follow && layout.syntheticATM
+                  ? "Synthetic"
+                  : chain.spot
+                    ? "Spot"
+                    : "Future"
+              }
+              selected={strangle ? undefined : actualCall}
+              fixed={!layout.follow}
+              activeQuotes={fresh ? feed?.quotes : undefined}
+              activeKeys={
+                inSession
+                  ? (feed?.keys ??
+                    [
+                      chain.strikes.find((s) => s.strike === layout.call)?.CE,
+                      chain.strikes.find((s) => s.strike === layout.put)?.PE,
+                    ].filter((k): k is string => !!k))
+                  : undefined
+              }
+              display={display}
+              perspective={perspective}
+              strangle={strangle}
+              replay={!inSession ? last : undefined}
+              snapshotLabel={freshness}
+              onSelect={selectPair}
+            />
+          </div>
+        </div>
       </div>
-
       <nav className="premium-actions" aria-label="Pair analysis">
         <button
           aria-expanded={details === "replay"}
@@ -1156,73 +1615,128 @@ function Session({
           <Activity size={15} /> Pair alerts
         </button>
       </nav>
-      <div className="premium-card premium-insights">
-        <div>
-          <h3>Premium decay</h3>
-          <p>
-            {base
-              ? `From ${clock(base.time)} IST · first matched ${layout.follow ? "close since ATM switch" : "close of this pair"}`
-              : "Waiting for a matched baseline"}
-          </p>
-          <dl className="premium-metrics">
-            <dt>Baseline</dt>
-            <dd>{fmt(base?.premium)}</dd>
-            <dt>Sampled high</dt>
-            <dd>{fmt(points.length ? Math.max(...points) : undefined)}</dd>
-            <dt>Sampled low</dt>
-            <dd>{fmt(points.length ? Math.min(...points) : undefined)}</dd>
-            <dt>Decay</dt>
-            <dd>{move == null ? "—" : signed(-move) + " pts"}</dd>
-            <dt>CE change</dt>
-            <dd>
-              {last && base ? signed(last.ce.price - base.ce.price) : "—"}
-            </dd>
-            <dt>PE change</dt>
-            <dd>
-              {last && base ? signed(last.pe.price - base.pe.price) : "—"}
-            </dd>
-            <dt>Combined OI</dt>
-            <dd>
-              {count(last?.oi) == null
-                ? "—"
-                : formatCount(count(last?.oi), counts.format) + " " + oiLabel}
-            </dd>
-            {!commodityLots && validLot(chain.lotSize) && (
-              <>
-                <dt>Premium per lot</dt>
-                <dd>
-                  {last ? "₹" + money(chain.lotSize * last.premium) : "—"}
-                </dd>
-              </>
-            )}
-          </dl>
-        </div>
-        <div>
-          <h3>Premium movement</h3>
-          <p>Same pair and contiguous closes in each window.</p>
-          <table className="premium-movement">
-            <thead>
-              <tr>
-                <th>Window</th>
-                <th>Points</th>
-                <th>Change</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[1, 3, 5, 15, 30].map((minutes) => {
-                const m = movement(rows, minutes);
-                return (
-                  <tr key={minutes}>
-                    <th scope="row">{minutes}m</th>
-                    <td data-tone={m && moveTone(m.delta, perspective)}>
-                      {signed(m?.delta)}
-                    </td>
-                    <td>{m ? signed(m.percent) + "%" : "—"}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      <LiveAlerts
+        key={[
+          active.key,
+          chain.date,
+          layout.call,
+          layout.put,
+          layout.follow,
+          layout.syntheticATM,
+        ].join("/")}
+        user={user}
+        layout={layout}
+        sample={fresh ? sample : undefined}
+        notify={notify}
+        expanded={details === "alerts"}
+        open={(r) => {
+          play(false);
+          setEvent(r);
+          panel.current?.parentElement?.scrollTo({ top: 0 });
+          seek(r.time);
+          change({ call: r.call, put: r.put, follow: false });
+          setTab("Chart");
+          showDetails("replay");
+        }}
+      />
+      <div hidden={!insights}>
+        <div className="premium-card premium-insights">
+          <div>
+            <h3>Premium decay</h3>
+            <p>
+              {base
+                ? `From ${clock(base.time)} IST · ${base === custom ? "custom" : "first matched"} ${layout.follow ? "close since ATM switch" : "close of this pair"}`
+                : "Waiting for a matched baseline"}
+            </p>
+            <dl className="premium-metrics">
+              <dt>Baseline</dt>
+              <dd>{fmt(base?.premium)}</dd>
+              <dt>Sampled high</dt>
+              <dd>{fmt(points.length ? Math.max(...points) : undefined)}</dd>
+              <dt>Sampled low</dt>
+              <dd>{fmt(points.length ? Math.min(...points) : undefined)}</dd>
+              <dt>Decay</dt>
+              <dd>{move == null ? "—" : signed(-move) + " pts"}</dd>
+              <dt>Decay since first close</dt>
+              <dd>
+                {last && run[0] ? signed(run[0].premium - last.premium) : "—"}
+              </dd>
+              <dt>Decay from high</dt>
+              <dd>
+                {last && high != null ? signed(high - last.premium) : "—"}
+              </dd>
+              <dt>Decay / hour</dt>
+              <dd>
+                {last && base && last.time > base.time
+                  ? signed(
+                      ((base.premium - last.premium) * 3600) /
+                        (last.time - base.time),
+                    )
+                  : "—"}
+              </dd>
+              <dt>Premium vs VWAP</dt>
+              <dd>
+                {last && matched?.vwap != null
+                  ? signed(last.premium - matched.vwap)
+                  : "—"}
+              </dd>
+              <dt>CE change</dt>
+              <dd>
+                {last && base ? signed(last.ce.price - base.ce.price) : "—"}
+              </dd>
+              <dt>PE change</dt>
+              <dd>
+                {last && base ? signed(last.pe.price - base.pe.price) : "—"}
+              </dd>
+              <dt>Combined OI</dt>
+              <dd>
+                {count(matched?.oi) == null
+                  ? "—"
+                  : formatCount(count(matched?.oi), counts.format) +
+                    " " +
+                    oiLabel}
+              </dd>
+              {!commodityLots && validLot(chain.lotSize) && (
+                <>
+                  <dt>Premium per lot</dt>
+                  <dd>
+                    {last ? "₹" + money(chain.lotSize * last.premium) : "—"}
+                  </dd>
+                </>
+              )}
+            </dl>
+          </div>
+          <div>
+            <h3>Premium movement</h3>
+            <p>Same pair and contiguous closes in each window.</p>
+            <table className="premium-movement">
+              <thead>
+                <tr>
+                  <th>Window</th>
+                  <th>Points</th>
+                  <th>Change</th>
+                  <th>CE</th>
+                  <th>PE</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[1, 3, 5, 15, 30].map((minutes) => {
+                  const m = movement(run, minutes);
+                  return (
+                    <tr key={minutes}>
+                      <th scope="row">{minutes}m</th>
+                      <td data-tone={m && moveTone(m.delta, perspective)}>
+                        {signed(m?.delta)}
+                      </td>
+                      <td>{m ? signed(m.percent) + "%" : "—"}</td>
+                      <td>{signed(m?.ce)}</td>
+                      <td>{signed(m?.pe)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
       <div className="premium-tools" hidden={details !== "replay"}>
@@ -1243,6 +1757,18 @@ function Session({
               }}
             />
           </label>
+          {(!first || !latest) && (cursor != null || sessionDay !== today) && (
+            <button
+              onClick={() => {
+                play(false);
+                setEvent(undefined);
+                seek(undefined);
+                setDay(today);
+              }}
+            >
+              Latest
+            </button>
+          )}
           {first && latest && (
             <>
               <button
@@ -1295,6 +1821,8 @@ function Session({
                 onClick={() => {
                   play(false);
                   seek(undefined);
+                  setEvent(undefined);
+                  panel.current?.parentElement?.scrollTo({ top: 0 });
                   setDay(today);
                 }}
               >
@@ -1307,6 +1835,42 @@ function Session({
       <div className="premium-tools" hidden={details !== "compare"}>
         <h3>Compare charts</h3>
         <div className="premium-actions">
+          <label className="premium-field">
+            <span>Compare pair</span>
+            <select
+              value={compareId}
+              onChange={(e) => setCompareId(e.target.value)}
+            >
+              <option value="">Current instrument</option>
+              {savedPairs.map(({ instrument, layout: l }) => {
+                const id = pairId(instrument.key, l);
+                return (
+                  <option key={id} value={id}>
+                    {instrument.symbol} · {shortDate(l.expiry)} ·{" "}
+                    {l.follow ? "ATM" : l.call + " / " + l.put}
+                  </option>
+                );
+              })}
+            </select>
+            {!savedPairs.length && (
+              <small>Save a pair to compare instruments</small>
+            )}
+            {other && !second && (
+              <small>
+                {external?.id === compareId
+                  ? "Saved expiry unavailable"
+                  : "Checking saved expiry…"}
+              </small>
+            )}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={vertical}
+              onChange={() => stack(!vertical)}
+            />{" "}
+            Stack charts
+          </label>
           <label className="premium-field">
             <span>Second panel</span>
             <select
@@ -1339,6 +1903,7 @@ function Session({
           <label className="premium-field">
             <span>Expiry</span>
             <select
+              disabled={!!other}
               value={layout.compare}
               onChange={(e) => change({ compare: e.target.value })}
             >
@@ -1390,7 +1955,7 @@ function Session({
           }
           layout={layout}
           notify={notify}
-          live={sessionDay === today && cursor === undefined}
+          live={fresh}
           open={(r) => {
             play(false);
             seek(r.time);
@@ -1399,10 +1964,12 @@ function Session({
           }}
         />
       </div>
-      <DecayHistory
-        {...{ active, dates, chain, layout, day: sessionDay, rows: all }}
-        userKey={user}
-      />
+      <div hidden={!insights}>
+        <DecayHistory
+          {...{ active, dates, chain, layout, day: sessionDay, rows: all }}
+          userKey={user}
+        />
+      </div>
     </>
   );
 }
@@ -1517,7 +2084,7 @@ function Scanner({
   const hits = events.filter((m) => m.hit).reverse();
   return (
     <article>
-      <strong>Pair scanner</strong>
+      <strong>Pair scanner · completed minutes</strong>
       <header>
         <select
           value={metric}

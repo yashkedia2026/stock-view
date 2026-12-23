@@ -15,11 +15,12 @@ export function usePremium(
   vix?: string,
 ) {
   const { call, put, follow, syntheticATM } = layout;
+  const studies = (layout.studies ?? layout.overlay).split(",");
   const future =
-    chain && (layout.overlay === "future" || (follow && !chain.spot))
+    chain && (studies.includes("future") || (follow && !chain.spot))
       ? chain.future
       : undefined;
-  const vixId = layout.overlay === "vix" ? vix : undefined;
+  const vixId = studies.includes("vix") ? vix : undefined;
   const key = JSON.stringify([
     chain?.date,
     chain?.spot,

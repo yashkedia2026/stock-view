@@ -26,7 +26,7 @@ export function useAlerts(user: string) {
     } catch {}
   }
   const notify = useCallback(
-    (id: string, message: string, time: number) => {
+    (id: string, message: string, time: number, audible=true) => {
       if (log.current.some((a) => a.id === id && a.time === time)) return;
       log.current = [{ id, message, time }, ...log.current].slice(0, 100);
       set(log.current);
@@ -35,7 +35,7 @@ export function useAlerts(user: string) {
       } catch {}
       if (!mute) {
         setPopup(message);
-        sound();
+        if(audible)sound();
       }
     },
     [key, mute],

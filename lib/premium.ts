@@ -12,10 +12,19 @@ export type Layout = Pair & {
   interval: number;
   candles: boolean;
   overlay: string;
+  studies?: string;
   compare: string;
   panel?: "spot" | "oi" | "premium";
   secondInterval?: number;
 };
+export const premiumIntervals = [1, 3, 5, 15, 30] as const;
+export type PremiumInterval = (typeof premiumIntervals)[number];
+
+export function parsePremiumInterval(
+  value: string | number | null | undefined,
+) {
+  return premiumIntervals.find((interval) => Number(value) === interval);
+}
 export function eligible(chain: Expiry) {
   return chain.strikes.filter((s) => s.CE && s.PE);
 }
@@ -207,4 +216,68 @@ export function recentMovement(rows: Sample[], minutes: number, now: number) {
   )
     return;
   return m;
+}
+
+type Prices = Record<string, import("./market").Quote>;
+export function liveMatch(
+  chain: Expiry,
+  pair: Pair,
+  quotes: Prices,
+  now: number,
+  previous?: Sample,
+): { sample?: Sample; issue?: string } {
+  const c = chain.strikes.find((s) => s.strike === pair.call)?.CE;
+  const p = chain.strikes.find((s) => s.strike === pair.put)?.PE;
+  if (pair.expiry !== chain.date || !c || !p || c === p)
+    return { issue: "Contract unavailable" };
+  const ce = quotes[c],
+    pe = quotes[p];
+  for (const [label, q] of [
+    ["CE", ce],
+    ["PE", pe],
+  ] as const) {
+    if (!freshQuote(q, now)) return { issue: label + " delayed" };
+  }
+  if (Math.abs(ce.updated - pe.updated) > 6)
+    return { issue: (ce.updated < pe.updated ? "CE" : "PE") + " delayed" };
+  const time = Math.max(ce.updated, pe.updated);
+  if (previous && time < previous.time) return { issue: "Out of order" };
+  const ref = quotes[chain.spot ?? chain.future ?? ""];
+  const price = freshQuote(ref, now) ? ref.price : undefined;
+  const leg = (price: number) => ({
+    price,
+    oi: null,
+    size: undefined,
+    vwap: undefined,
+  });
+  return {
+    sample: {
+      time,
+      call: pair.call,
+      put: pair.put,
+      ce: leg(ce.price),
+      pe: leg(pe.price),
+      spot: chain.spot ? price : undefined,
+      future: chain.spot ? undefined : price,
+      synthetic:
+        pair.call === pair.put ? pair.call + ce.price - pe.price : undefined,
+      premium: Number((ce.price + pe.price).toFixed(8)),
+      difference: ce.price - pe.price,
+      oi: undefined,
+      oiChange: undefined,
+      vwap: undefined,
+      vix: undefined,
+    },
+  };
+}
+
+export function freshQuote(q: Prices[string] | undefined, now: number) {
+  return (
+    !!q &&
+    Number.isFinite(q.price) &&
+    q.price > 0 &&
+    now - q.updated >= -2 &&
+    now - q.updated <= 15 &&
+    Math.floor(now / 86400) === Math.floor(q.updated / 86400)
+  );
 }

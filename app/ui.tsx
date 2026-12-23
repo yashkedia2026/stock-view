@@ -6,9 +6,10 @@ import {
   Check,
   Plus,
   Search,
+  Star,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { market, supabase } from "../lib/account";
 import {
   description,
@@ -19,6 +20,10 @@ import {
   exchanges,
   type ExchangeFilter,
   type Instrument,
+  expired,
+  money,
+  nowIST,
+  type Quote,
 } from "../lib/market";
 
 const localLogos = new Set([...starterSymbols, "TATAMOTORS"]);
@@ -76,11 +81,14 @@ export function Modal({
   title,
   close,
   children,
+  anchor,
 }: {
+  anchor?: HTMLElement | null;
   title: string;
   close: () => void;
   children: React.ReactNode;
 }) {
+  const rect = anchor?.getBoundingClientRect();
   return (
     <Dialog.Root
       open
@@ -90,7 +98,24 @@ export function Modal({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" />
-        <Dialog.Content className="modal" aria-describedby={undefined}>
+        <Dialog.Content
+          className={rect ? "modal finder-anchored" : "modal"}
+          aria-describedby={undefined}
+          onCloseAutoFocus={(e) => {
+            if (anchor?.isConnected) {
+              e.preventDefault();
+              anchor.focus();
+            }
+          }}
+          style={
+            rect
+              ? ({
+                  "--finder-left": `${Math.max(10, Math.min(rect.left, window.innerWidth - 490))}px`,
+                  "--finder-top": `${rect.top < 140 ? Math.max(12, rect.bottom + 6) : 72}px`,
+                } as React.CSSProperties)
+              : undefined
+          }
+        >
           <div className="modal-head">
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Close aria-label="Close" className="icon">
@@ -106,6 +131,14 @@ export function Modal({
 export function Finder({
   options = false,
   basket = false,
+  membership = false,
+  initialQuery = "",
+  anchor,
+  recent = [],
+  favourites,
+  onFavourite,
+  chooseLocal,
+  quotes,
   list,
   choose,
   toggle,
@@ -113,19 +146,68 @@ export function Finder({
 }: {
   options?: boolean;
   basket?: boolean;
+  membership?: boolean;
+  initialQuery?: string;
+  anchor?: HTMLElement | null;
+  recent?: Instrument[];
+  favourites?: Instrument[];
+  onFavourite?: (item: Instrument) => void;
+  chooseLocal?: (x: Instrument) => void;
+  quotes?: Record<string, Quote>;
   list: Instrument[];
   choose: (x: Instrument) => void;
   toggle: (x: Instrument) => void;
   close: () => void;
 }) {
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(initialQuery);
   const [exchange, setExchange] = useState<ExchangeFilter>("All");
   const [filter, setFilter] = useState("All");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<SearchPage>();
-  const results = data?.items ?? [];
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState("Searching…");
+  const [retry, scheduleRetry] = useState(0);
+  const [highlightIndex, highlight] = useState<number>();
+  const resultId = useId();
+  const resultRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const favOnly = filter === "favourites";
+  const visibleLocal = (items: Instrument[]) =>
+    items.filter(
+      (item) =>
+        !expired(item) &&
+        !item.unavailable &&
+        (exchange === "All" || item.segment.startsWith(exchange)) &&
+        (!q.trim() ||
+          [item.symbol, item.name, item.segment]
+            .join(" ")
+            .toLowerCase()
+            .includes(q.trim().toLowerCase())),
+    );
+  const recents =
+    !favOnly && !q.trim() && filter === "All" ? visibleLocal(recent) : [];
+  const results = favOnly
+    ? visibleLocal(favourites ?? [])
+    : message
+      ? []
+      : (data?.items ?? []).filter(
+          (item) => !recents.some((i) => i.key === item.key),
+        );
+  const choices = [...recents, ...results];
+  function chooseAt(index: number) {
+    const item = choices[index];
+    if (!item) return;
+    if ((favOnly || index < recents.length) && chooseLocal) chooseLocal(item);
+    else choose(item);
+  }
   useEffect(() => {
+    if (highlightIndex != null)
+      resultRefs.current[highlightIndex]?.scrollIntoView({ block: "nearest" });
+  }, [highlightIndex]);
+  useEffect(() => {
+    highlight(undefined);
+    if (favOnly) {
+      setMessage("");
+      return;
+    }
     const abort = new AbortController();
     setMessage("Searching…");
     const timer = setTimeout(() => {
@@ -155,7 +237,7 @@ export function Finder({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [q, filter, exchange, page, options]);
+  }, [q, filter, exchange, page, options, retry, favOnly]);
   return (
     <Modal
       title={
@@ -166,12 +248,17 @@ export function Finder({
             : "Find an instrument"
       }
       close={close}
+      anchor={anchor}
     >
       <label className="finder-input">
         <Search />
         <input
           autoFocus
           aria-label="Search instruments"
+          aria-controls={resultId}
+          aria-activedescendant={
+            highlightIndex != null ? resultId + "-" + highlightIndex : undefined
+          }
           value={q}
           placeholder={
             options
@@ -184,7 +271,22 @@ export function Finder({
             setPage(1);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !message && results[0]) choose(results[0]);
+            if (e.nativeEvent.isComposing || !choices.length) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const step = e.key === "ArrowDown" ? 1 : -1;
+              highlight((index) =>
+                index == null
+                  ? step === 1
+                    ? 0
+                    : choices.length - 1
+                  : (index + step + choices.length) % choices.length,
+              );
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              chooseAt(highlightIndex ?? 0);
+            }
           }}
         />
       </label>
@@ -201,7 +303,8 @@ export function Finder({
             onClick={() => {
               setExchange(value);
               setPage(1);
-              if (!searchSegments(filter, value).length) setFilter("All");
+              if (!favOnly && !searchSegments(filter, value).length)
+                setFilter("All");
             }}
           >
             {value}
@@ -229,8 +332,17 @@ export function Finder({
               {v}
             </button>
           ))}
+        {favourites && (
+          <button
+            aria-pressed={favOnly}
+            className={favOnly ? "selected" : ""}
+            onClick={() => setFilter("favourites")}
+          >
+            Favourites
+          </button>
+        )}
       </div>
-      {!message && data && (
+      {!favOnly && !message && data && (
         <div className="finder-pages">
           <small role="status">
             {data.total.toLocaleString("en-IN")}{" "}
@@ -285,54 +397,112 @@ export function Finder({
           )}
         </div>
       )}
-      {!message && data?.partial && (
+      {!favOnly && !message && data?.partial && (
         <small role="alert">
           Partial results. Some exchange data is unavailable.
         </small>
       )}
-      <div className="results" key={[q, filter, exchange, page].join(":")}>
-        {message ||
-          (!results.length
-            ? "No instruments found"
-            : results.map((x) => {
-                const added = list.some((i) => i.key === x.key);
-                return (
-                  <div className="result" key={x.key}>
-                    <button onClick={() => choose(x)}>
-                      <Mark item={x} />
-                      <span className="result-name">
-                        <b>{x.symbol}</b>
-                        <small title={description(x)}>
-                          {x.segment === "BSECM" && x.kind === "EQ"
-                            ? x.key.slice(6) + " · "
-                            : ""}
-                          {description(x)}
-                        </small>
-                      </span>
-                      <small>
-                        <span className="exchange-tag">
-                          {exchangeOf(x.segment)}
-                        </span>{" "}
-                        {x.kind}
-                      </small>
-                    </button>
-                    <button
-                      className="icon"
-                      onClick={() => toggle(x)}
-                      aria-label={
-                        (added ? "Remove " : "Add ") +
-                        x.symbol +
-                        " " +
-                        exchangeOf(x.segment) +
-                        " " +
-                        description(x)
-                      }
-                    >
-                      {added ? <Check /> : <Plus />}
-                    </button>
-                  </div>
-                );
-              }))}
+      <div className="results" id={resultId}>
+        {choices.map((x, index) => {
+          const added = list.some((i) => i.key === x.key);
+          const starred = favourites?.some((i) => i.key === x.key);
+          const quote = quotes?.[x.key];
+          const freshPrice = quote && Math.abs(nowIST() - quote.updated) <= 90;
+          return (
+            <div className="finder-entry" key={x.key}>
+              {index === 0 && recents.length > 0 && (
+                <div className="finder-heading">Recent instruments</div>
+              )}
+              {recents.length > 0 && index === recents.length && (
+                <div className="finder-heading">Search results</div>
+              )}
+              <div
+                className={
+                  "result" + (index === highlightIndex ? " keyboard-focus" : "")
+                }
+                id={resultId + "-" + index}
+                ref={(node) => {
+                  resultRefs.current[index] = node;
+                }}
+              >
+                <button type="button" onClick={() => chooseAt(index)}>
+                  <Mark item={x} />
+                  <span className="result-name">
+                    <b>{x.symbol}</b>
+                    <small title={description(x)}>
+                      {x.segment === "BSECM" && x.kind === "EQ"
+                        ? x.key.slice(6) + " · "
+                        : ""}
+                      {description(x)}
+                    </small>
+                  </span>
+                  <small>
+                    {freshPrice && <span>{money(quote.price)} · </span>}
+                    <span className="exchange-tag">
+                      {exchangeOf(x.segment)}
+                    </span>{" "}
+                    {x.kind}
+                  </small>
+                </button>
+                {onFavourite && (
+                  <button
+                    type="button"
+                    className="icon finder-favourite"
+                    onClick={() => onFavourite(x)}
+                    aria-pressed={starred === true}
+                    aria-label={
+                      (starred ? "Unfavourite " : "Favourite ") +
+                      x.symbol +
+                      " " +
+                      exchangeOf(x.segment)
+                    }
+                  >
+                    <Star fill={starred ? "currentColor" : "none"} />
+                  </button>
+                )}
+                {(basket || membership || !onFavourite) && (
+                  <button
+                    type="button"
+                    className="icon"
+                    onClick={() => toggle(x)}
+                    aria-label={
+                      (added ? "Remove " : "Add ") +
+                      x.symbol +
+                      " " +
+                      exchangeOf(x.segment) +
+                      " " +
+                      description(x)
+                    }
+                  >
+                    {added ? <Check /> : <Plus />}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {!favOnly && message && (
+          <p role="status" className="finder-heading">
+            {message.startsWith("Search unavailable") ? (
+              <>
+                Search unavailable.{" "}
+                <button
+                  className="link"
+                  onClick={() => scheduleRetry((n) => n + 1)}
+                >
+                  Retry
+                </button>
+              </>
+            ) : (
+              message
+            )}
+          </p>
+        )}
+        {(favOnly || !message) && choices.length === 0 && (
+          <p className="finder-heading">
+            {favOnly ? "No matching favourites" : "No instruments found"}
+          </p>
+        )}
       </div>
     </Modal>
   );

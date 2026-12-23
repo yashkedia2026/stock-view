@@ -542,11 +542,11 @@ export async function optionHistory(
   return out;
 }
 
-export async function quotes(keys: string[]) {
+export async function quotes(keys: string[], live = false) {
   const ids = [...new Set(keys)].sort();
   return cached(
-    await batchCacheKey("quotes", ids),
-    5,
+    await batchCacheKey(live ? "live-quotes" : "quotes", ids),
+    live ? 1 : 5,
     async () => {
       const out: Record<string, Quote> = {};
       for (let offset = 0; offset < ids.length; offset += 10) {

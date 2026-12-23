@@ -1,4 +1,10 @@
-import { useEffect, useEffectEvent, useMemo, useRef } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+} from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -6,15 +12,30 @@ import {
   createSeriesMarkers,
   CrosshairMode,
   LineSeries,
+  LineStyle,
+  type CandlestickData,
   type ISeriesApi,
+  type WhitespaceData,
+  type IPaneApi,
   type IRange,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { EventItem } from "./market-context";
-import { bars, same, type Sample, type Layout } from "../lib/premium";
-import { countIn } from "../lib/display";
+import {
+  parsePremiumInterval,
+  same,
+  type Sample,
+  type Layout,
+} from "../lib/premium";
+import {
+  premiumAverages,
+  premiumChartBars,
+  retainsPremiumAverage,
+  type ChartBar,
+} from "../lib/premium-chart";
+import { countIn, formatCount, type NumberStyle } from "../lib/display";
 import { money } from "../lib/market";
 export const clock = (t: number) =>
   new Date(t * 1000).toISOString().slice(11, 16);
@@ -22,6 +43,7 @@ export const fmt = (n?: number | null) => (n == null ? "—" : money(n));
 export const overlays = {
   none: "Premium only",
   spot: "Spot",
+  average: "Average premium",
   oi: "Combined OI · qty",
   oiChange: "1m OI change · qty",
   vwap: "CE + PE VWAP",
@@ -34,7 +56,47 @@ export const overlays = {
   ceVWAP: "CE VWAP",
   peVWAP: "PE VWAP",
 };
-function value(r: Sample, k: string, divisor?: number) {
+export type OverlayKey = Exclude<keyof typeof overlays, "none">;
+export const overlayChoices = Object.keys(overlays).filter(
+  (key): key is OverlayKey => key !== "none",
+);
+const panes = ["vix", "oi", "change", "volume"] as const;
+type PaneKey = (typeof panes)[number];
+
+function groupOf(key: OverlayKey): "right" | "left" | PaneKey {
+  if (key === "spot" || key === "future" || key === "synthetic") return "left";
+  if (key === "oi") return "oi";
+  if (key === "oiChange") return "change";
+  if (key === "vix") return "vix";
+  if (key === "ceVolume" || key === "peVolume") return "volume";
+  return "right";
+}
+
+function isCountOverlay(key: OverlayKey) {
+  const group = groupOf(key);
+  return group === "oi" || group === "change" || group === "volume";
+}
+
+function overlayColor(key: OverlayKey, dark?: boolean) {
+  const colors: Record<OverlayKey, [string, string]> = {
+    spot: ["#969fff", "#405ce0"],
+    average: ["#b4bdca", "#5a6680"],
+    oi: ["#5ac5aa", "#087b61"],
+    oiChange: ["#f1ac77", "#a74d12"],
+    vwap: ["#eec476", "#895d12"],
+    difference: ["#bd9de9", "#7943b1"],
+    synthetic: ["#5ac5aa", "#087b61"],
+    future: ["#70b8ec", "#216c9d"],
+    vix: ["#e790ac", "#bf426b"],
+    ceVolume: ["#5ac5aa", "#087b61"],
+    peVolume: ["#e790ac", "#bf426b"],
+    ceVWAP: ["#5ac5aa", "#087b61"],
+    peVWAP: ["#e790ac", "#bf426b"],
+  };
+  return colors[key][dark === false ? 1 : 0];
+}
+
+function value(r: Sample, k: OverlayKey, divisor?: number) {
   switch (k) {
     case "ceVolume":
       return r.ce.size;
@@ -44,10 +106,10 @@ function value(r: Sample, k: string, divisor?: number) {
       return r.ce.vwap;
     case "peVWAP":
       return r.pe.vwap;
-    case "spot":
     case "oi":
     case "oiChange":
       return divisor == null ? r[k] : countIn(r[k], "Lots", divisor);
+    case "spot":
     case "vwap":
     case "difference":
     case "synthetic":
@@ -153,14 +215,18 @@ function setup(node: HTMLDivElement) {
     reference,
     markers,
     lines: [] as ISeriesApi<"Line">[],
-    overlays: [] as ISeriesApi<"Line">[],
-    values: new Map<number, Sample>(),
+    pending: [] as ISeriesApi<"Line">[],
+    overlayLines: new Map<OverlayKey, ISeriesApi<"Line">[]>(),
+    panes: new Map<PaneKey, IPaneApi<Time>>(),
+    values: new Map<number, ChartBar>(),
     rangeKey: "",
     first: 0,
     setting: false,
     manualRange: false,
   };
 }
+
+const noSamples: readonly Sample[] = [];
 
 export function PremiumPlot({
   metric = "premium",
@@ -174,6 +240,13 @@ export function PremiumPlot({
   perspective = "standard",
   oiUnit = "qty",
   oiDivisor,
+  countFormat = "Indian",
+  selectedOverlays,
+  liveSamples = noSamples,
+  averageRows,
+  sessionOpen,
+  onBaseline,
+  baselineTime,
   range,
   onRange,
 }: {
@@ -188,12 +261,20 @@ export function PremiumPlot({
   perspective?: Perspective;
   oiUnit?: string;
   oiDivisor?: number;
+  countFormat?: NumberStyle;
+  selectedOverlays?: readonly OverlayKey[];
+  liveSamples?: readonly Sample[];
+  averageRows?: readonly Sample[];
+  sessionOpen?: number;
+  onBaseline?: (row: Sample) => void;
+  baselineTime?: number;
   range?: IRange<Time>;
   onRange?: (range: IRange<Time> | null) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<ReturnType<typeof setup>>(null);
   const hovered = useEffectEvent(setHover);
+  const chooseBaseline = useEffectEvent((row: Sample) => onBaseline?.(row));
   const ranged = useEffectEvent((range: IRange<Time> | null) =>
     onRange?.(range),
   );
@@ -204,6 +285,13 @@ export function PremiumPlot({
     current.current = engine;
     engine.chart.subscribeCrosshairMove((e) => {
       if (!engine.setting) hovered(e.time == null ? undefined : Number(e.time));
+    });
+    engine.chart.subscribeClick((e) => {
+      const row =
+        e.time == null
+          ? undefined
+          : engine.values.get(Number(e.time))?.confirmed;
+      if (row && !engine.setting) chooseBaseline(row);
     });
     engine.chart.timeScale().subscribeVisibleTimeRangeChange((next) => {
       if (!engine.setting && engine.manualRange) ranged(next);
@@ -240,25 +328,59 @@ export function PremiumPlot({
     };
   }, []);
 
-  const rangeKey = `${layout.symbol}/${layout.expiry}/${layout.interval}/${layout.call}/${layout.put}/${layout.follow}/${metric}`;
+  const interval = parsePremiumInterval(layout.interval) ?? 1;
+  const rangeKey = `${layout.instrumentKey ?? layout.symbol}/${layout.expiry}/${layout.interval}/${layout.call}/${layout.put}/${layout.follow}/${metric}`;
   const series = useMemo(
-    () => bars(rows, layout.interval),
-    [rows, layout.interval],
+    () => premiumChartBars(rows, liveSamples, interval, sessionOpen),
+    [rows, liveSamples, interval, sessionOpen],
   );
+  const enabled = useMemo(
+    () =>
+      [...new Set(selectedOverlays ?? [layout.overlay])].filter(
+        (key): key is OverlayKey => overlayChoices.includes(key as OverlayKey),
+      ),
+    [selectedOverlays, layout.overlay],
+  );
+  const activePanes = useMemo(
+    () =>
+      panes.filter((pane) =>
+        enabled.some(
+          (key) =>
+            groupOf(key) === pane &&
+            series.some((bar) =>
+              Number.isFinite(value(bar.close, key, oiDivisor)),
+            ),
+        ),
+      ),
+    [enabled, series, oiDivisor],
+  );
+  const source = averageRows ?? rows;
+  const averages = useMemo(() => premiumAverages(source), [source]);
+  const latestConfirmed = source.at(-1);
+  function overlayValue(bar: ChartBar, key: OverlayKey) {
+    if (key !== "average") return value(bar.close, key, oiDivisor);
+    const known = bar.confirmed ?? latestConfirmed;
+    return known && retainsPremiumAverage(known, bar.close, liveSamples)
+      ? averages.get(known.time)
+      : undefined;
+  }
   useEffect(() => {
     const engine = current.current;
     const node = host.current;
     if (!engine || !node) return;
+
     const { chart, candles, reference, markers } = engine;
     const colors = palette(node);
-    const up =
-      perspective === "seller" && metric === "premium"
-        ? colors.red
-        : colors.green;
-    const down =
-      perspective === "seller" && metric === "premium"
-        ? colors.green
-        : colors.red;
+    const seller = perspective === "seller" && metric === "premium";
+    const up = seller ? colors.red : colors.green;
+    const down = seller ? colors.green : colors.red;
+    const oldRange = chart.timeScale().getVisibleRange();
+    const reset =
+      engine.rangeKey !== rangeKey ||
+      (engine.first &&
+        (domain[0] > engine.first || domain[0] < engine.first - 86400));
+
+    engine.setting = true;
     chart.applyOptions({
       layout: {
         background: { type: ColorType.Solid, color: colors.bg },
@@ -268,7 +390,9 @@ export function PremiumPlot({
         vertLines: { color: colors.border },
         horzLines: { color: colors.border },
       },
-      leftPriceScale: { visible: layout.overlay !== "none" },
+      leftPriceScale: {
+        visible: enabled.some((key) => groupOf(key) === "left"),
+      },
     });
     candles.applyOptions({
       upColor: up,
@@ -276,37 +400,35 @@ export function PremiumPlot({
       wickUpColor: up,
       wickDownColor: down,
     });
-    const values = new Map<number, Sample>();
-    const anchor: { time: UTCTimestamp; value?: number }[] = [];
+
+    // Keep a continuous timeline while breaking series at unpaired minutes
+    // and ATM switches. The active bar uses a dashed line or a muted candle.
+    type Point = { time: UTCTimestamp; value: number };
+    const values = new Map<number, ChartBar>();
+    const anchor: (Point | WhitespaceData<UTCTimestamp>)[] = [];
     const notes: SeriesMarker<Time>[] = [];
-    const lines: { time: UTCTimestamp; value: number }[][] = [];
-    const overlays: typeof lines = [];
-    const candleData: {
-      time: UTCTimestamp;
-      open: number;
-      high: number;
-      low: number;
-      close: number;
-    }[] = [];
-    let previous: Sample | undefined;
-    let overlayGap = true;
+    const lines: Point[][] = [];
+    const pending: Point[][] = [];
+    const candleData: CandlestickData<UTCTimestamp>[] = [];
+    const extras = new Map(enabled.map((key) => [key, [] as Point[][]]));
+    const gaps = new Set(enabled);
+    let previous: ChartBar | undefined;
     for (const bar of series) {
       const row = bar.close;
-      const time = row.time as UTCTimestamp;
-      if (previous) {
-        const missing = time - previous.time;
+      const time = bar.time as UTCTimestamp;
+      if (previous && bar.breakBefore) {
+        const step = interval * 60;
         for (
-          let at = previous.time + layout.interval * 60;
-          at < time && at < previous.time + 1440 * 60;
-          at += layout.interval * 60
+          let at = previous.time + step;
+          at < time && at < previous.time + 86400;
+          at += step
         ) {
-          if (missing > layout.interval * 60)
-            anchor.push({ time: at as UTCTimestamp });
+          anchor.push({ time: at as UTCTimestamp });
         }
       }
-      values.set(time, row);
+      values.set(time, bar);
       anchor.push({ time, value: row.premium });
-      if (previous && !same(row, previous) && metric === "premium") {
+      if (previous && !same(row, previous.close) && metric === "premium") {
         notes.push({
           time,
           position: "aboveBar",
@@ -316,27 +438,80 @@ export function PremiumPlot({
         });
       }
       if (layout.candles) {
+        const color = row.premium >= bar.open ? up : down;
         candleData.push({
           time,
           open: bar.open,
           high: bar.high,
           low: bar.low,
           close: row.premium,
+          ...(bar.provisional && {
+            color: color + "88",
+            wickColor: color + "AA",
+          }),
         });
       } else {
-        if (bar.breakBefore || !lines.length) lines.push([]);
-        lines.at(-1)!.push({ time, value: row.premium });
+        const segments = bar.provisional ? pending : lines;
+        if (
+          bar.breakBefore ||
+          previous?.provisional !== bar.provisional ||
+          !segments.length
+        ) {
+          const bridge =
+            bar.provisional &&
+            previous &&
+            !previous.provisional &&
+            !bar.breakBefore;
+          segments.push(
+            bridge && previous
+              ? [
+                  {
+                    time: previous.time as UTCTimestamp,
+                    value: previous.close.premium,
+                  },
+                ]
+              : [],
+          );
+        }
+        segments.at(-1)!.push({ time, value: row.premium });
       }
-      const extra = value(row, layout.overlay, oiDivisor);
-      if (extra == null) {
-        overlayGap = true;
-      } else {
-        if (overlayGap || bar.breakBefore || !overlays.length)
-          overlays.push([]);
-        overlays.at(-1)!.push({ time, value: extra });
-        overlayGap = false;
+      for (const [key, parts] of extras) {
+        const extra = overlayValue(bar, key);
+        if (extra == null || !Number.isFinite(extra)) gaps.add(key);
+        else {
+          if (gaps.delete(key) || bar.breakBefore || !parts.length)
+            parts.push([]);
+          parts.at(-1)!.push({ time, value: extra });
+        }
       }
-      previous = row;
+      previous = bar;
+    }
+    const provisional = series.at(-1);
+    if (provisional?.provisional) {
+      notes.push({
+        time: provisional.time as UTCTimestamp,
+        position: "aboveBar",
+        color: colors.accent,
+        size: 0,
+        shape: "circle",
+        text: "Forming",
+      });
+    }
+    const baseline = series.find(
+      (bar) =>
+        baselineTime != null &&
+        bar.confirmed &&
+        baselineTime >= bar.start &&
+        baselineTime <= bar.confirmed.time,
+    );
+    if (baseline) {
+      notes.push({
+        time: baseline.time as UTCTimestamp,
+        position: "belowBar",
+        color: colors.accent,
+        shape: "square",
+        text: "Baseline",
+      });
     }
     for (const event of events) {
       const at = Date.parse(event.date) / 1000 + 19800;
@@ -345,47 +520,90 @@ export function PremiumPlot({
       );
       if (point)
         notes.push({
-          time: point.close.time as UTCTimestamp,
+          time: point.time as UTCTimestamp,
           position: "belowBar",
           color: colors.accent,
           shape: "square",
           text: event.title,
         });
     }
-    engine.values = values;
-    engine.setting = true;
-    const oldRange = chart.timeScale().getVisibleRange();
-    const reset =
-      engine.rangeKey !== rangeKey ||
-      (engine.first &&
-        (domain[0] > engine.first || domain[0] < engine.first - 86400));
     function put(
-      group: typeof lines,
+      parts: Point[][],
       charts: ISeriesApi<"Line">[],
       color: string,
-      scale: string,
+      scale: "left" | "right",
+      style = LineStyle.Solid,
+      pane?: IPaneApi<Time>,
+      counts = false,
     ) {
-      group.forEach((points, index) => {
+      parts.forEach((points, index) => {
+        const options = {
+          color,
+          priceScaleId: scale,
+          lineWidth: 2 as const,
+          lineStyle: style,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        };
         const line =
-          charts[index] ??
-          chart.addSeries(LineSeries, {
-            color,
-            priceScaleId: scale,
-            lineWidth: 2,
-            priceLineVisible: false,
-            lastValueVisible: false,
-          });
+          charts[index] ?? (pane ?? chart).addSeries(LineSeries, options);
         charts[index] = line;
-        line.applyOptions({ color, pointMarkersVisible: points.length === 1 });
+        line.applyOptions({
+          ...options,
+          pointMarkersVisible: points.length === 1,
+          ...(counts && {
+            priceFormat: {
+              type: "custom" as const,
+              minMove: 1,
+              formatter: (number: number) => formatCount(number, countFormat),
+            },
+          }),
+        });
         line.setData(points);
       });
-      for (const item of charts.splice(group.length)) chart.removeSeries(item);
+      for (const item of charts.splice(parts.length)) chart.removeSeries(item);
     }
+    engine.values = values;
     reference.setData(anchor);
     markers.setMarkers(notes.sort((a, b) => Number(a.time) - Number(b.time)));
     candles.setData(candleData);
     put(lines, engine.lines, colors.ink, "right");
-    put(overlays, engine.overlays, colors.accent, "left");
+    put(pending, engine.pending, colors.accent, "right", LineStyle.Dashed);
+
+    for (const [key, charts] of engine.overlayLines) {
+      if (enabled.includes(key)) continue;
+      for (const item of charts) chart.removeSeries(item);
+      engine.overlayLines.delete(key);
+    }
+    for (const [name, pane] of engine.panes) {
+      if (activePanes.includes(name)) continue;
+      chart.removePane(pane.paneIndex());
+      engine.panes.delete(name);
+    }
+    activePanes.forEach((name, i) => {
+      const pane = engine.panes.get(name) ?? chart.addPane(true);
+      if (!engine.panes.has(name)) pane.setHeight(88);
+      engine.panes.set(name, pane);
+      if (pane.paneIndex() !== i + 1) pane.moveTo(i + 1);
+    });
+    for (const [key, parts] of extras) {
+      const charts = engine.overlayLines.get(key) ?? [];
+      const group = groupOf(key);
+      const standalone = group !== "left" && group !== "right";
+      put(
+        parts,
+        charts,
+        overlayColor(key, dark),
+        group === "left" ? "left" : "right",
+        key === "average" || key === "vwap"
+          ? LineStyle.Dashed
+          : LineStyle.Solid,
+        standalone ? engine.panes.get(group) : undefined,
+        isCountOverlay(key),
+      );
+      engine.overlayLines.set(key, charts);
+    }
+
     if (reset) engine.manualRange = false;
     if (!engine.manualRange || !oldRange) chart.timeScale().fitContent();
     engine.rangeKey = rangeKey;
@@ -401,6 +619,14 @@ export function PremiumPlot({
     domain,
     rangeKey,
     oiDivisor,
+    countFormat,
+    enabled,
+    activePanes,
+    averages,
+    latestConfirmed,
+    liveSamples,
+    interval,
+    baselineTime,
   ]);
 
   useEffect(() => {
@@ -418,26 +644,32 @@ export function PremiumPlot({
   useEffect(() => {
     const engine = current.current;
     if (!engine) return;
-    const row = hover == null ? undefined : engine.values.get(hover);
+    const bar = hover == null ? undefined : engine.values.get(hover);
     engine.setting = true;
-    if (row)
+    if (bar)
       engine.chart.setCrosshairPosition(
-        row.premium,
-        row.time as UTCTimestamp,
+        bar.close.premium,
+        bar.time as UTCTimestamp,
         engine.reference,
       );
     else if (hover == null) engine.chart.clearCrosshairPosition();
     engine.setting = false;
-  }, [hover]);
+  }, [hover, series]);
 
-  const selected =
+  const selectedBar =
     hover === undefined
-      ? rows.at(-1)
-      : series.find((bar) => hover === bar.close.time)?.close;
+      ? series.at(-1)
+      : series.find((bar) => hover === bar.time);
+  const selected = selectedBar?.close;
   return (
     <div className="premium-plot">
       <div
         className="premium-canvas"
+        style={
+          {
+            "--premium-overlay-height": activePanes.length * 88 + "px",
+          } as CSSProperties
+        }
         aria-label={
           metric === "premium"
             ? "Premium chart"
@@ -455,7 +687,18 @@ export function PremiumPlot({
       <div className="premium-crosshair">
         {selected ? (
           <>
-            <time>{clock(selected.time)} IST</time>
+            <time>
+              {selectedBar?.provisional
+                ? new Date(selected.time * 1000).toISOString().slice(11, 19)
+                : clock(selected.time)}{" "}
+              IST
+            </time>
+            {selectedBar?.provisional && <span>Forming · sampled</span>}
+            {onBaseline && selectedBar?.confirmed && (
+              <button onClick={() => onBaseline(selectedBar.confirmed!)}>
+                Use {clock(selectedBar.confirmed.time)} close as baseline
+              </button>
+            )}
             {metric === "premium" ? (
               <>
                 <span>CE {fmt(selected.ce.price)}</span>
@@ -463,19 +706,24 @@ export function PremiumPlot({
               </>
             ) : (
               <span>
-                {fmt(selected.premium)} {metric === "oi" ? oiUnit : "pts"}
+                {metric === "oi"
+                  ? formatCount(selected.premium, countFormat) + " " + oiUnit
+                  : fmt(selected.premium) + " pts"}
               </span>
             )}
-            {layout.overlay !== "none" && (
-              <span className="premium-overlay-label">
-                {layout.overlay === "oi"
-                  ? "Combined OI · " + oiUnit
-                  : layout.overlay === "oiChange"
-                    ? "1m OI change · " + oiUnit
-                    : overlays[layout.overlay as keyof typeof overlays]}{" "}
-                {fmt(value(selected, layout.overlay, oiDivisor))}
-              </span>
-            )}
+            {selectedBar &&
+              enabled.map((key) => (
+                <span key={key} style={{ color: overlayColor(key, dark) }}>
+                  {key === "oi"
+                    ? "Combined OI · " + oiUnit
+                    : key === "oiChange"
+                      ? "1m OI change · " + oiUnit
+                      : overlays[key]}{" "}
+                  {isCountOverlay(key)
+                    ? formatCount(overlayValue(selectedBar, key), countFormat)
+                    : fmt(overlayValue(selectedBar, key))}
+                </span>
+              ))}
           </>
         ) : (
           <span>

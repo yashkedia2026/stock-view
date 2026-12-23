@@ -1,0 +1,302 @@
+.panel {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--top);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 10px;
+}
+
+.header h3 {
+  color: var(--ink);
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.panel p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.jumps button {
+  min-height: 28px;
+  font-size: 11px;
+  padding-inline: 7px;
+}
+
+.context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 5px 12px;
+  padding: 0 12px 9px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.context strong {
+  color: var(--ink);
+  font-weight: 550;
+}
+
+.context span svg {
+  display: inline-block;
+  vertical-align: text-bottom;
+}
+
+.context summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.context details[open] {
+  width: 100%;
+}
+
+.context dl {
+  display: grid;
+  gap: 4px;
+  margin: 5px 0 0;
+}
+
+.context dl div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 8px;
+}
+
+.context dd {
+  margin: 0;
+  color: var(--ink);
+}
+
+.scroll {
+  max-block-size: min(480px, 65dvh);
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--border);
+}
+
+.table {
+  border-spacing: 0;
+  min-width: 404px;
+  width: 100%;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.table th,
+.table td {
+  padding: 0 6px;
+  text-align: right;
+}
+
+.table thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  height: 29px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.table tbody tr {
+  cursor: pointer;
+  --row-bg: var(--top);
+}
+
+.table tbody tr:hover,
+.table tbody tr:focus-within {
+  --row-bg: var(--hover);
+}
+
+.table tbody .atm {
+  --row-bg: color-mix(in srgb, var(--accent) 12%, var(--top));
+}
+
+.table tbody .atm:hover,
+.table tbody .atm:focus-within {
+  --row-bg: color-mix(in srgb, var(--accent) 18%, var(--top));
+}
+
+.table tbody :is(td, th) {
+  background: var(--row-bg);
+  border-block-end: 1px solid var(--border);
+  border-block-start: 1px solid transparent;
+  height: 36px;
+}
+
+.table tbody tr:last-child :is(td, th) {
+  border-block-end-color: transparent;
+}
+
+.table tbody .selected :is(td, th) {
+  border-block-color: var(--accent);
+}
+
+.table tbody .selected td:first-child {
+  box-shadow: inset 1px 0 var(--accent);
+}
+
+.table tbody .selected td:last-child {
+  box-shadow: inset -1px 0 var(--accent);
+}
+
+.table .call {
+  color: var(--green);
+}
+
+.table .put {
+  color: var(--red);
+}
+
+.table .strike {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  padding-inline: 3px;
+  text-align: center;
+}
+
+.table thead .strike {
+  z-index: 4;
+}
+
+.table .strike button {
+  min-height: 30px;
+  gap: 3px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  font-size: inherit;
+  font-weight: 650;
+  background: transparent;
+  color: var(--ink);
+}
+
+.table .strike button:hover,
+.table .strike button:focus-visible {
+  color: var(--accent);
+  background: var(--wash);
+}
+
+.strike small,
+.total small {
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.total {
+  font-weight: 650;
+}
+
+.total small {
+  margin-inline-start: 3px;
+}
+
+.table .maxCall {
+  background: color-mix(in srgb, var(--green) 11%, var(--row-bg));
+}
+
+.table .maxPut {
+  background: color-mix(in srgb, var(--red) 11%, var(--row-bg));
+}
+
+.maxCall svg,
+.maxPut svg {
+  display: inline-block;
+  vertical-align: text-bottom;
+  margin-inline-end: 3px;
+}
+
+.maxCall svg {
+  color: var(--green);
+}
+
+.maxPut svg {
+  color: var(--red);
+}
+
+.price {
+  padding: 1px 2px;
+  border-radius: 3px;
+}
+
+.rise {
+  --flash: var(--green);
+  animation: flash 480ms ease-out;
+}
+
+.fall {
+  --flash: var(--red);
+  animation: flash 480ms ease-out;
+}
+
+@keyframes flash {
+  from {
+    background: color-mix(in srgb, var(--flash) 25%, transparent);
+  }
+}
+
+.footer {
+  min-height: 30px;
+  padding: 7px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 3px 10px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.footer p {
+  width: 100%;
+}
+
+.empty {
+  padding: 18px 12px;
+}
+
+@media (pointer: coarse) {
+  .table tbody :is(td, th) {
+    height: 42px;
+  }
+
+  .jumps button {
+    min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise,
+  .fall {
+    animation: none;
+  }
+}

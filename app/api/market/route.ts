@@ -201,6 +201,12 @@ export async function GET(req: NextRequest) {
         ),
       );
     }
+    if (action === "live-quotes") {
+      stage = action;
+      if (keys.length > 3)
+        return reply({ error: "Expected one pair and reference" }, 400);
+      return reply(await quotes(keys, true));
+    }
     if (action === "quotes") {
       stage = "quotes";
       return reply(await quotes(keys));
@@ -241,10 +247,13 @@ export async function GET(req: NextRequest) {
     }
     return reply({ error: "Unknown request" }, 400);
   } catch (error) {
+    const failure = marketFailure(error);
+    if ("upstreamStatus" in failure && failure.upstreamStatus === 429)
+      return reply({ error: "Market requests temporarily limited" }, 429);
     console.error("Market unavailable", {
       stage,
       ...requestDetails,
-      ...marketFailure(error),
+      ...failure,
     });
     return reply({ error: "Eureka is unavailable. Try again shortly." }, 503);
   }
