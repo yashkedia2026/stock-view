@@ -2,7 +2,6 @@
 
 import type { ReactNode } from "react";
 import type { IChartApi, ISeriesApi, SeriesType, Time } from "lightweight-charts";
-import "./chart-tools.css";
 
 export function ChartPanelGrid({ panels, label = "Chart layout" }: {
   panels: readonly ReactNode[];

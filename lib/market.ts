@@ -112,6 +112,9 @@ export type Interval = keyof typeof intervals;
 export const ranges = ["Today", "1W", "1M", "3M", "6M", "1Y", "All"] as const;
 export type RangeName = (typeof ranges)[number];
 export type Workspace = {
+  savedPairs?: import("./trading-workspace").SavedPair[];
+  baskets?: import("./trading-workspace").Basket[];
+  perspective?: import("./trading-workspace").Perspective;
   chartDrawings?: Record<string, import("./chart-tools").Drawing[]>;
   chartAlerts?: Record<string, import("./chart-tools").ChartAlert[]>;
   layouts?: Record<string, import("./premium").Layout>;

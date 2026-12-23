@@ -104,11 +104,15 @@ export function Modal({
   );
 }
 export function Finder({
+  options = false,
+  basket = false,
   list,
   choose,
   toggle,
   close,
 }: {
+  options?: boolean;
+  basket?: boolean;
   list: Instrument[];
   choose: (x: Instrument) => void;
   toggle: (x: Instrument) => void;
@@ -127,7 +131,13 @@ export function Finder({
     const timer = setTimeout(() => {
       market<SearchPage>(
         "search",
-        { q, filter, exchange, page: String(page) },
+        {
+          q,
+          filter,
+          exchange,
+          page: String(page),
+          options: options ? "1" : "0",
+        },
         abort.signal,
       )
         .then((items) => {
@@ -145,16 +155,29 @@ export function Finder({
       abort.abort();
       clearTimeout(timer);
     };
-  }, [q, filter, exchange, page]);
+  }, [q, filter, exchange, page, options]);
   return (
-    <Modal title="Find an instrument" close={close}>
+    <Modal
+      title={
+        basket
+          ? "Add to basket · " + list.length + " selected"
+          : options
+            ? "Options underlyings"
+            : "Find an instrument"
+      }
+      close={close}
+    >
       <label className="finder-input">
         <Search />
         <input
           autoFocus
           aria-label="Search instruments"
           value={q}
-          placeholder="Symbol, ISIN, BSE code or strike"
+          placeholder={
+            options
+              ? "Search indices, stocks or commodities"
+              : "Symbol, ISIN, BSE code or strike"
+          }
           maxLength={64}
           onChange={(e) => {
             setQ(e.target.value);
@@ -190,20 +213,22 @@ export function Finder({
         role="group"
         aria-label="Instrument type"
       >
-        {Object.entries(filters).map(([k, v]) => (
-          <button
-            aria-pressed={filter === k}
-            disabled={!searchSegments(k, exchange).length}
-            className={filter === k ? "selected" : ""}
-            key={k}
-            onClick={() => {
-              setFilter(k);
-              setPage(1);
-            }}
-          >
-            {v}
-          </button>
-        ))}
+        {Object.entries(filters)
+          .filter(([k]) => !options || ["All", "INDEX", "EQ", "CO"].includes(k))
+          .map(([k, v]) => (
+            <button
+              aria-pressed={filter === k}
+              disabled={!searchSegments(k, exchange).length}
+              className={filter === k ? "selected" : ""}
+              key={k}
+              onClick={() => {
+                setFilter(k);
+                setPage(1);
+              }}
+            >
+              {v}
+            </button>
+          ))}
       </div>
       {!message && data && (
         <div className="finder-pages">

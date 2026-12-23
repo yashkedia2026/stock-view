@@ -537,8 +537,10 @@ export function InterestPlot({
           {onPair && (
             <button
               onClick={() => onPair(expiry, current.strike, selectedTime)}
+              aria-label={`Open ${exact(current.strike)} straddle`}
+              title={`Open ${exact(current.strike)} CE + PE at ${selectedTime ? new Date(selectedTime * 1000).toISOString().slice(11, 16) + " IST" : "latest"}`}
             >
-              Open pair
+              Open {exact(current.strike)} straddle
             </button>
           )}
           <small>PCR {current.pcr?.toFixed(2) ?? "—"}</small>

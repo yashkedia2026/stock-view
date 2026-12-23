@@ -9,6 +9,7 @@ import {
   optionSnapshot,
   quotes,
   search,
+  searchUnderlyings,
   instruments,
   indices,
 } from "../../../lib/broker";
@@ -116,7 +117,8 @@ export async function GET(req: NextRequest) {
       const page = query.get("page");
       if (page !== null && !/^[1-9]\d{0,5}$/.test(page))
         return reply({ error: "Invalid page" }, 400);
-      const data = await search(
+      const lookup = query.get("options") === "1" ? searchUnderlyings : search;
+      const data = await lookup(
         q,
         filter,
         exchange as ExchangeFilter,

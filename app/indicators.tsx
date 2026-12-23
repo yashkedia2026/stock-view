@@ -22,7 +22,6 @@ import {
 } from "../lib/indicators";
 import { Editor } from "./study-editor";
 import type { Bar } from "../lib/market";
-import "./indicators.css";
 
 const palette = [
   "#5684ef",

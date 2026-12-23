@@ -1,0 +1,131 @@
+.decay-history {
+  min-width: 0;
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--top);
+  color: var(--ink);
+}
+.decay-history > summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 6px 12px;
+  cursor: pointer;
+  font-weight: 650;
+}
+.decay-history > summary::-webkit-details-marker {
+  display: none;
+}
+.decay-chevron {
+  margin-inline-start: auto;
+}
+.decay-history[open] .decay-chevron {
+  transform: rotate(180deg);
+}
+.decay-history > p,
+.decay-body {
+  padding: 0 12px 12px;
+}
+.decay-body :is(p, small) {
+  color: var(--muted);
+}
+.decay-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin: 8px 0;
+}
+.decay-history :is(button, input, select) {
+  min-width: 0;
+}
+.decay-history :is(button, select, input[type="date"]) {
+  min-height: 36px;
+}
+.decay-form {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.decay-form label {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.decay-sessions {
+  margin-top: 10px;
+  max-height: 170px;
+  overflow: auto;
+}
+.decay-sessions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+.decay-readout {
+  margin: 10px 0;
+}
+.decay-canvas {
+  display: block;
+  width: 100%;
+  height: clamp(140px, 24vh, 250px);
+}
+.decay-scrubber {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.decay-scrubber input {
+  flex: 1;
+  accent-color: var(--accent);
+  min-height: 36px;
+}
+.decay-readout table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 5px 0 7px;
+}
+.decay-readout caption {
+  text-align: left;
+  font-weight: 650;
+}
+.decay-readout :is(th, td) {
+  border-bottom: 1px solid var(--border);
+  padding: 4px 0;
+  text-align: left;
+}
+.decay-readout :is(th, td):last-child {
+  text-align: right;
+}
+.decay-readout i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-inline-end: 7px;
+}
+.decay-sample-list {
+  margin: 6px 0;
+}
+.decay-sample-list summary {
+  cursor: pointer;
+}
+.decay-sample-list li {
+  color: var(--muted);
+  list-style: none;
+}
+@media (max-width: 560px) {
+  .decay-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .decay-form label {
+    flex: 1 1 130px;
+  }
+  .decay-history :is(button, select, input[type="date"]) {
+    min-height: 44px;
+  }
+}

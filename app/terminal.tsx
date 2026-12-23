@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   preferences,
@@ -13,7 +13,16 @@ import { DisplayControls } from "./display-controls";
 import PremiumView from "./premium-view";
 import { useAlerts } from "./use-alerts";
 import type { Layout } from "../lib/premium";
-import { Bell } from "lucide-react";
+import { Bell, Radar } from "lucide-react";
+import BasketScanner from "./basket-scanner";
+import {
+  clockLabel,
+  pairId,
+  savePair,
+  shortDate,
+  updateMatch,
+  type Perspective,
+} from "../lib/trading-workspace";
 import OpenInterestView from "./open-interest-view";
 import type { User } from "@supabase/supabase-js";
 import {
@@ -124,7 +133,17 @@ function FeedStatus({
       }
     >
       <i />
-      {status}
+      <span className="feed-full">{status}</span>
+      <span className="feed-mini">
+        {ended ??
+          (late
+            ? "Delayed"
+            : !open
+              ? "Closed"
+              : poll.pending || !seconds
+                ? "Updating"
+                : seconds + "s")}
+      </span>
     </span>
   );
 }
@@ -269,8 +288,18 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const { user } = app;
   const path = usePathname(),
     premiumMode = path === "/straddle",
-    oiMode = premiumMode || path === "/open-interest";
+    scannerMode = path === "/scanner",
+    oiMode = scannerMode || premiumMode || path === "/open-interest";
   const [pair, setPair] = useState<Layout>();
+  const [pairRevision, remountPair] = useState(0);
+  const [pairsTab, showPairs] = useState(false);
+  const pairs = state.savedPairs ?? [];
+  const perspective = state.perspective ?? "standard";
+  const currentPair =
+    pair?.symbol === active.symbol &&
+    (!pair.instrumentKey || pair.instrumentKey === active.key)
+      ? pair
+      : undefined;
   const [pairTime, setPairTime] = useState<number>();
   const { alerts, notify, popup, setPopup, mute, setMute, sound, clear } =
     useAlerts(user?.id ?? "local");
@@ -399,6 +428,30 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     setModal(null);
     setDrawer(false);
   }
+  function openPair(item: Instrument, layout: Layout, minute?: number) {
+    pick(item);
+    setPair({ ...layout, instrumentKey: item.key });
+    setPairTime(minute);
+    remountPair((n) => n + 1);
+    if (!premiumMode) window.history.pushState(null, "", "/straddle");
+  }
+  const recordMatch = useCallback(
+    (layout: Layout, minute: number) => {
+      app.setWorkspace((previous) => {
+        if (!previous?.savedPairs) return previous;
+        const savedPairs = updateMatch(
+          previous.savedPairs,
+          active.key,
+          layout,
+          minute,
+        );
+        return savedPairs === previous.savedPairs
+          ? previous
+          : { ...previous, savedPairs };
+      });
+    },
+    [app.setWorkspace, active.key],
+  );
   function toggle(item: Instrument) {
     const exists = list.some((x) => x.key === item.key);
     if (!exists && list.length >= 49) {
@@ -495,7 +548,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               href: "/open-interest",
               name: "Open Interest",
               icon: ChartColumn,
-              current: oiMode && !premiumMode,
+              current: path === "/open-interest",
             },
             {
               href: "/straddle",
@@ -503,10 +556,17 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               icon: Activity,
               current: premiumMode,
             },
+            {
+              href: "/scanner",
+              name: "Scanner",
+              icon: Radar,
+              current: scannerMode,
+            },
           ].map(({ href, name, icon: Icon, current }) => (
             <a
               key={href}
               href={href}
+              aria-label={name}
               aria-current={current ? "page" : undefined}
               onClick={(event) => {
                 if (
@@ -522,7 +582,14 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               }}
             >
               <Icon aria-hidden />
-              {name}
+              <span className="nav-wide">{name}</span>
+              <span aria-hidden className="nav-compact">
+                {href === "/"
+                  ? "Price"
+                  : href === "/open-interest"
+                    ? "OI"
+                    : name}
+              </span>
             </a>
           ))}
           <button
@@ -547,7 +614,9 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           }}
         >
           <Bell />
-          {alerts.length || ""}
+          {alerts.length > 0 && (
+            <sup className="alert-count">{alerts.length}</sup>
+          )}
         </button>
         {(bell || popup) && (
           <aside className="alert-log">
@@ -629,58 +698,86 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         }
       >
         <section className="main-chart">
-          <div className="summary">
-            <div className="security">
-              <Mark item={active} />
-              <div className="min-w-0">
-                <button
-                  className="identifier"
-                  onClick={() => setModal("search")}
-                >
-                  <h1>{active.symbol}</h1>
-                  <ChevronDown />
-                  <small>
-                    {exchange} · {active.kind}
-                  </small>
-                </button>
-                <div className="company" title={chartName}>
-                  <span className="mobile-exchange">{exchange} · </span>
-                  {chartName}
+          <BasketScanner
+            visible={scannerMode}
+            baskets={state.baskets ?? []}
+            save={(baskets) => update({ baskets })}
+            open={openPair}
+            notify={notify}
+            perspective={perspective}
+          />
+          {!scannerMode && (
+            <div className="summary">
+              <div className="security">
+                <Mark item={active} />
+                <div className="min-w-0">
+                  <button
+                    className="identifier"
+                    onClick={() => setModal("search")}
+                  >
+                    <h1>{active.symbol}</h1>
+                    <ChevronDown />
+                    <small>
+                      {exchange} · {active.kind}
+                    </small>
+                  </button>
+                  <div className="company" title={chartName}>
+                    <span className="mobile-exchange">{exchange} · </span>
+                    <span className={oiMode && time ? "quote-name" : ""}>
+                      {chartName}
+                    </span>
+                    {oiMode && time
+                      ? " · Quote " + time.slice(0, 5) + " IST"
+                      : ""}
+                  </div>
                 </div>
+                <button
+                  className={"icon save " + (inList ? "saved" : "")}
+                  aria-label={
+                    inList ? "Remove from watchlist" : "Add to watchlist"
+                  }
+                  onClick={() => toggle(active)}
+                >
+                  {inList ? <BookmarkCheck /> : <Bookmark />}
+                </button>
               </div>
-              <button
-                className={"icon save " + (inList ? "saved" : "")}
-                aria-label={
-                  inList ? "Remove from watchlist" : "Add to watchlist"
-                }
-                onClick={() => toggle(active)}
-              >
-                {inList ? <BookmarkCheck /> : <Bookmark />}
-              </button>
+              <div className="price" aria-live="off">
+                <Price
+                  key={active.key}
+                  main
+                  points={points}
+                  value={quote?.price}
+                />
+                {quote && (
+                  <span className={changeColor}>
+                    {signed(quote.price - quote.previous)} (
+                    {signed(quote.change)}
+                    %)
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="price" aria-live="off">
-              <Price
-                key={active.key}
-                main
-                points={points}
-                value={quote?.price}
-              />
-              {quote && (
-                <span className={changeColor}>
-                  {signed(quote.price - quote.previous)} ({signed(quote.change)}
-                  %)
-                </span>
-              )}
-            </div>
-          </div>
-          {premiumMode ? (
+          )}
+          {scannerMode ? null : premiumMode ? (
             <PremiumView
               user={user?.id ?? "local"}
-              key={active.key}
+              key={active.key + ":" + pairRevision}
               active={active}
-              pair={pair?.symbol === active.symbol ? pair : undefined}
+              dark={dark}
+              onSearch={() => setModal("search")}
+              display={display}
+              perspective={perspective}
+              onWatch={(layout: Layout, matched?: number) => {
+                update({
+                  savedPairs: savePair(pairs, active, layout, matched),
+                });
+                showPairs(true);
+                setNotice(active.symbol + " · Pair saved to watchlist");
+              }}
+              onMatched={recordMatch}
+              pair={currentPair}
               setPair={setPair}
-              time={pairTime}
+              time={currentPair ? pairTime : undefined}
               setTime={setPairTime}
               pick={pick}
               layouts={state.layouts ?? {}}
@@ -689,27 +786,25 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
             />
           ) : oiMode ? (
             <OpenInterestView
-              initialExpiry={
-                pair?.symbol === active.symbol ? pair.expiry : undefined
+              initialExpiry={currentPair?.expiry}
+              initialTime={currentPair ? pairTime : undefined}
+              onPair={(expiry, strike, time) =>
+                openPair(
+                  active,
+                  {
+                    symbol: active.symbol,
+                    expiry,
+                    call: strike,
+                    put: strike,
+                    follow: false,
+                    interval: 1,
+                    candles: false,
+                    overlay: "spot",
+                    compare: "",
+                  },
+                  time,
+                )
               }
-              initialTime={
-                pair?.symbol === active.symbol ? pairTime : undefined
-              }
-              onPair={(expiry, strike, time) => {
-                setPairTime(time);
-                setPair({
-                  symbol: active.symbol,
-                  expiry,
-                  call: strike,
-                  put: strike,
-                  follow: false,
-                  interval: 1,
-                  candles: false,
-                  overlay: "spot",
-                  compare: "",
-                });
-                window.history.pushState(null, "", "/straddle");
-              }}
               key={active.key}
               active={active}
               quote={quote}
@@ -1149,29 +1244,35 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           <div className="section-title">
             <h2>Watchlist</h2>
             <span aria-live="polite">
-              {ordered.length === list.length
-                ? list.length
-                : ordered.length + " / " + list.length}
+              {pairsTab
+                ? pairs.length
+                : ordered.length === list.length
+                  ? list.length
+                  : ordered.length + " / " + list.length}
             </span>
             <div className="spacer" />
-            <button
-              className={"icon " + (edit ? "selected" : "")}
-              aria-label="Edit watchlist"
-              onClick={() => {
-                setEdit(!edit);
-                setDrag(undefined);
-                watch.current?.scrollTo(0, 0);
-              }}
-            >
-              {edit ? "Done" : <Settings2 />}
-            </button>
-            <button
-              className="add icon"
-              aria-label="Add instrument"
-              onClick={() => setModal("search")}
-            >
-              <Plus />
-            </button>
+            {!pairsTab && (
+              <>
+                <button
+                  className={"icon " + (edit ? "selected" : "")}
+                  aria-label="Edit watchlist"
+                  onClick={() => {
+                    setEdit(!edit);
+                    setDrag(undefined);
+                    watch.current?.scrollTo(0, 0);
+                  }}
+                >
+                  {edit ? "Done" : <Settings2 />}
+                </button>
+                <button
+                  className="add icon"
+                  aria-label="Add instrument"
+                  onClick={() => setModal("search")}
+                >
+                  <Plus />
+                </button>
+              </>
+            )}
             <button
               className="icon mobile"
               aria-label="Close"
@@ -1180,163 +1281,237 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               <X />
             </button>
           </div>
-          {edit ? (
-            <div className="columns">
-              <span>Symbol</span>
-              <span />
-              <span>Reorder</span>
+          <div className="watch-tabs">
+            <button aria-pressed={!pairsTab} onClick={() => showPairs(false)}>
+              Instruments
+            </button>
+            <button aria-pressed={pairsTab} onClick={() => showPairs(true)}>
+              Pairs · {pairs.length}
+            </button>
+          </div>
+          {pairsTab ? (
+            <div className="watch pair-list">
+              {!pairs.length && (
+                <div className="empty">
+                  Save a fixed or ATM pair from Straddle.
+                </div>
+              )}
+              {pairs.map(({ instrument: i, layout: l, matched }) => {
+                const ended = expired({ ...i, expiry: l.expiry }) || expired(i);
+                const id = pairId(i.key, l);
+                return (
+                  <div key={id} className="watch-pair">
+                    <button disabled={ended} onClick={() => openPair(i, l)}>
+                      <b>
+                        {i.symbol} ·{" "}
+                        {l.follow
+                          ? l.syntheticATM
+                            ? "Synthetic ATM"
+                            : "Follow ATM"
+                          : l.call === l.put
+                            ? l.call.toLocaleString("en-IN")
+                            : l.call + " CE / " + l.put + " PE"}
+                      </b>
+                      <span>
+                        {exchangeOf(i.segment)} · {shortDate(l.expiry)} ·{" "}
+                        {ended ? "Expired" : l.follow ? "Dynamic" : "Fixed"}
+                      </span>
+                      <small>
+                        {matched
+                          ? "Last match · " +
+                            shortDate(
+                              new Date(matched * 1000)
+                                .toISOString()
+                                .slice(0, 10),
+                            ) +
+                            " " +
+                            clockLabel(matched) +
+                            " IST"
+                          : "No matched close yet"}
+                      </small>
+                    </button>
+                    <button
+                      className="icon"
+                      aria-label={"Remove " + i.symbol + " pair"}
+                      onClick={() =>
+                        update({
+                          savedPairs: pairs.filter(
+                            (p) => pairId(p.instrument.key, p.layout) !== id,
+                          ),
+                        })
+                      }
+                    >
+                      <Trash2 />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           ) : (
-            <WatchControls
-              view={view}
-              sectors={sectors}
-              onChange={changeView}
-            />
-          )}
-          <div className="watch" ref={watch}>
-            {!list.length && (
-              <button className="empty" onClick={() => setModal("search")}>
-                <Plus />
-                Add your first stock
-              </button>
-            )}
-            {list.length > 0 && !ordered.length && (
-              <div className="empty watch-no-results">
-                No matching instruments
-                <button
-                  className="link"
-                  onClick={() =>
-                    changeView({ ...initialView, sort: view.sort })
-                  }
-                >
-                  Clear search and filters
-                </button>
-              </div>
-            )}
-            {ordered.map(({ item, quote: q, label }, i) => {
-              const oi = interest[item.key];
-              const instrument = resolve(item);
-              const badge = contractDisplay(instrument, display);
-              return (
-                <div
-                  key={item.key}
-                  className={
-                    "entry " + (item.key === active.key ? "current" : "")
-                  }
-                  draggable={edit}
-                  onDragStart={() => setDrag(i)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDragEnd={() => setDrag(undefined)}
-                  onDrop={() => {
-                    if (drag !== undefined) move(drag, i);
-                  }}
-                >
-                  <button
-                    className="watch-row"
-                    onClick={() => pick(item)}
-                    aria-pressed={item.key === active.key}
-                  >
-                    <span className="ticker">
-                      {edit ? <GripVertical /> : <Mark item={item} />}
-                      <span>
-                        <b
-                          className="watch-symbol"
-                          title={
-                            item.symbol +
-                            " · " +
-                            exchangeOf(item.segment) +
-                            " · " +
-                            label
-                          }
-                        >
-                          <span>{item.symbol}</span>
-                          <span className="exchange-tag">
-                            {exchangeOf(item.segment)}
-                          </span>
-                        </b>
-                        <small>
-                          {expired(item)
-                            ? "Expired · " + label
-                            : item.unavailable
-                              ? "Unavailable · " + label
-                              : label}
-                        </small>
-                      </span>
-                    </span>
-                    {!edit && (
-                      <>
-                        <span className="watch-price">
-                          <Price
-                            value={q?.price}
-                            points={
-                              item.kind === "INDEX" ||
-                              (item.kind === "FUT" &&
-                                instrument.indexDerivative)
-                            }
-                          />
-                          {hasOpenInterest(item) &&
-                            !expired(item) &&
-                            !item.unavailable && (
-                              <small
-                                title={
-                                  oi
-                                    ? "Open interest · " +
-                                      badge.format(oi.value, true) +
-                                      " " +
-                                      badge.unit
-                                    : "Open interest unavailable"
-                                }
-                              >
-                                OI {badge.format(oi?.value)} {badge.unit}
-                              </small>
-                            )}
-                        </span>
-                        <span
-                          className={
-                            "delta " +
-                            (!q || !q.change
-                              ? ""
-                              : q.change > 0
-                                ? "rise"
-                                : "fall")
-                          }
-                        >
-                          {q ? signed(q.change) + "%" : "—"}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                  {edit && (
-                    <div className="reorder">
-                      <button
-                        className="icon"
-                        aria-label="Move up"
-                        disabled={!i}
-                        onClick={() => move(i, i - 1)}
-                      >
-                        <ChevronUp />
-                      </button>
-                      <button
-                        className="icon"
-                        aria-label="Move down"
-                        disabled={i === list.length - 1}
-                        onClick={() => move(i, i + 1)}
-                      >
-                        <ChevronDown />
-                      </button>
-                      <button
-                        className="icon"
-                        aria-label="Remove"
-                        onClick={() => toggle(item)}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
-                  )}
+            <>
+              {edit ? (
+                <div className="columns">
+                  <span>Symbol</span>
+                  <span />
+                  <span>Reorder</span>
                 </div>
-              );
-            })}
-          </div>
+              ) : (
+                <WatchControls
+                  view={view}
+                  sectors={sectors}
+                  onChange={changeView}
+                />
+              )}
+              <div className="watch" ref={watch}>
+                {!list.length && (
+                  <button className="empty" onClick={() => setModal("search")}>
+                    <Plus />
+                    Add your first stock
+                  </button>
+                )}
+                {list.length > 0 && !ordered.length && (
+                  <div className="empty watch-no-results">
+                    No matching instruments
+                    <button
+                      className="link"
+                      onClick={() =>
+                        changeView({ ...initialView, sort: view.sort })
+                      }
+                    >
+                      Clear search and filters
+                    </button>
+                  </div>
+                )}
+                {ordered.map(({ item, quote: q, label }, i) => {
+                  const oi = interest[item.key];
+                  const instrument = resolve(item);
+                  const badge = contractDisplay(instrument, display);
+                  return (
+                    <div
+                      key={item.key}
+                      className={
+                        "entry " + (item.key === active.key ? "current" : "")
+                      }
+                      draggable={edit}
+                      onDragStart={() => setDrag(i)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDragEnd={() => setDrag(undefined)}
+                      onDrop={() => {
+                        if (drag !== undefined) move(drag, i);
+                      }}
+                    >
+                      <button
+                        className="watch-row"
+                        onClick={() => {
+                          pick(item);
+                          if (scannerMode)
+                            window.history.pushState(null, "", "/straddle");
+                        }}
+                        aria-pressed={item.key === active.key}
+                      >
+                        <span className="ticker">
+                          {edit ? <GripVertical /> : <Mark item={item} />}
+                          <span>
+                            <b
+                              className="watch-symbol"
+                              title={
+                                item.symbol +
+                                " · " +
+                                exchangeOf(item.segment) +
+                                " · " +
+                                label
+                              }
+                            >
+                              <span>{item.symbol}</span>
+                              <span className="exchange-tag">
+                                {exchangeOf(item.segment)}
+                              </span>
+                            </b>
+                            <small>
+                              {expired(item)
+                                ? "Expired · " + label
+                                : item.unavailable
+                                  ? "Unavailable · " + label
+                                  : label}
+                            </small>
+                          </span>
+                        </span>
+                        {!edit && (
+                          <>
+                            <span className="watch-price">
+                              <Price
+                                value={q?.price}
+                                points={
+                                  item.kind === "INDEX" ||
+                                  (item.kind === "FUT" &&
+                                    instrument.indexDerivative)
+                                }
+                              />
+                              {hasOpenInterest(item) &&
+                                !expired(item) &&
+                                !item.unavailable && (
+                                  <small
+                                    title={
+                                      oi
+                                        ? "Open interest · " +
+                                          badge.format(oi.value, true) +
+                                          " " +
+                                          badge.unit
+                                        : "Open interest unavailable"
+                                    }
+                                  >
+                                    OI {badge.format(oi?.value)} {badge.unit}
+                                  </small>
+                                )}
+                            </span>
+                            <span
+                              className={
+                                "delta " +
+                                (!q || !q.change
+                                  ? ""
+                                  : q.change > 0
+                                    ? "rise"
+                                    : "fall")
+                              }
+                            >
+                              {q ? signed(q.change) + "%" : "—"}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                      {edit && (
+                        <div className="reorder">
+                          <button
+                            className="icon"
+                            aria-label="Move up"
+                            disabled={!i}
+                            onClick={() => move(i, i - 1)}
+                          >
+                            <ChevronUp />
+                          </button>
+                          <button
+                            className="icon"
+                            aria-label="Move down"
+                            disabled={i === list.length - 1}
+                            onClick={() => move(i, i + 1)}
+                          >
+                            <ChevronDown />
+                          </button>
+                          <button
+                            className="icon"
+                            aria-label="Remove"
+                            onClick={() => toggle(item)}
+                          >
+                            <Trash2 />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </aside>
       </div>
       {modal === "indicators" && (
@@ -1357,12 +1532,32 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         <Finder
           list={list}
           toggle={toggle}
-          choose={pick}
+          options={oiMode}
+          choose={(item) => {
+            setPair(undefined);
+            setPairTime(undefined);
+            remountPair((n) => n + 1);
+            pick(item);
+            if (scannerMode) window.history.pushState(null, "", "/straddle");
+          }}
           close={() => setModal(null)}
         />
       )}
       {modal === "account" && (
         <Account user={user?.email ?? "Local"} close={() => setModal(null)}>
+          <label className="perspective-choice">
+            Premium colours
+            <select
+              value={perspective}
+              onChange={(e) =>
+                update({ perspective: e.target.value as Perspective })
+              }
+            >
+              <option value="standard">Standard · rises green</option>
+              <option value="buyer">Buyer · rises green</option>
+              <option value="seller">Seller · falls green</option>
+            </select>
+          </label>
           <div className="display-settings">
             <b>OI and volume</b>
             <DisplayControls {...{ display, setDisplay }} />

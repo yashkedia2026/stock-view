@@ -3,6 +3,8 @@ import { market } from "../lib/account";
 import { atm, join, type Layout, type Sample } from "../lib/premium";
 import type { History, Expiry } from "../lib/option-chain";
 import { nowIST, tradingHours, type Segment } from "../lib/market";
+const noRows: Sample[] = [];
+
 export const dateOf = (time: number) =>
   new Date(time * 1000).toISOString().slice(0, 10);
 export function usePremium(
@@ -12,16 +14,24 @@ export function usePremium(
   segment: Segment,
   vix?: string,
 ) {
-  const { call, put, follow, syntheticATM, overlay } = layout;
+  const { call, put, follow, syntheticATM } = layout;
+  const future =
+    chain && (layout.overlay === "future" || (follow && !chain.spot))
+      ? chain.future
+      : undefined;
+  const vixId = layout.overlay === "vix" ? vix : undefined;
   const key = JSON.stringify([
     chain?.date,
+    chain?.spot,
+    chain?.future,
+    layout.instrumentKey,
     date,
     call,
     put,
     follow,
     syntheticATM,
-    overlay,
-    vix,
+    future,
+    vixId,
   ]);
   const [state, set] = useState<{
     key: string;
@@ -58,15 +68,13 @@ export function usePremium(
         }
         const c = expiry.strikes.find((s) => s.strike === call),
           p = expiry.strikes.find((s) => s.strike === put);
-        const extras = [
-          expiry.spot,
-          overlay === "future" ? expiry.future : undefined,
-          overlay === "vix" ? vix : undefined,
-        ];
+        const extras = [expiry.spot, future, vixId];
         if (follow) {
           await fetchSeries(extras);
           const strikes = new Set(
-            (data[expiry.spot ?? ""] ?? []).map((m) => atm(expiry, m[1])),
+            (data[expiry.spot ?? expiry.future ?? ""] ?? []).map((m) =>
+              atm(expiry, m[1]),
+            ),
           );
           await fetchSeries([...strikes].flatMap((s) => [s?.CE, s?.PE]));
           if (syntheticATM) {
@@ -90,11 +98,16 @@ export function usePremium(
               expiry,
               { expiry: expiry.date, call, put, follow, syntheticATM },
               data,
-              vix,
+              vixId,
             ).filter((r) => r.time + 60 <= nowIST()),
           });
       } catch {
-        if (!signal.aborted) set({ key, rows: [], failed: true });
+        if (!signal.aborted)
+          set((previous) => ({
+            key,
+            rows: previous?.key === key ? previous.rows : noRows,
+            failed: true,
+          }));
       } finally {
         busy = false;
       }
@@ -114,17 +127,17 @@ export function usePremium(
     key,
     date,
     segment,
-    vix,
+    vixId,
     call,
     put,
     follow,
     syntheticATM,
-    overlay,
+    future,
     attempt,
   ]);
   return {
-    rows: state?.key === key ? state.rows : [],
-    loading: state?.key !== key,
+    rows: state?.key === key ? state.rows : noRows,
+    loading: chain !== undefined && state?.key !== key,
     failed: state?.key === key && state.failed,
     retry: () => retry((n) => n + 1),
   };

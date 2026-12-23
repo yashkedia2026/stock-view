@@ -2,9 +2,28 @@
 
 Reviewed against the local workspace on 23 December 2026. A checked item means the feature exists in local code. Production availability has not been checked. An empty box means the feature or verification step remains open.
 
-**Where to resume** — Verify the new charts with a coordinated broker session before increasing traffic. Start with V1 and V3. Review the remaining partial items below before enabling background monitoring or four-panel layouts.
+**Where to resume** — R1–R6 are implemented locally. Verify cross-device restoration under V5 and broker coverage under O2.6. Continue V1 and V3 before increasing broker traffic. The redesign covers the trading workspace on mobile and desktop equally.
 
-## Local implementation and verification · 23 December 2026
+## Workspace redesign · Agreed direction
+
+Combine TradingView-style chart interactions with StraddleChart-style options workflows. Prioritise premium decay and spike detection. Retain both themes. The checks below record implementation. Live verification and deployment remain separate.
+
+- [x] **R1 · Selection and contracts** — Use one searchable selector across Price Chart, OI, Straddle and Watchlist. Discover eligible indices, F&O stocks and commodities from the broker directory. Show exchange, expiry and underlying reference. Verify contract mapping, sessions and multipliers under O2.6. For a new straddle, resolve the nearest eligible ATM pair once and lock both strikes. If the reference price is unavailable, offer manual selection. Opening an explicit or saved pair preserves its strikes and expiry. Only an explicitly dynamic pair follows ATM.
+- [x] **R2 · Shared workspace** — Give Price Chart, OI, Straddle, Scanner, Search and Watchlist consistent controls, number formats and data timestamps. Keep the chart and primary actions visible without scrolling on mobile. Use a settings sheet on phones and a side panel on desktop. Show standard rising green and falling red by default. Offer buyer and seller perspectives for premium moves while preserving signed changes, CE/PE identity and readable non-colour cues.
+- [x] **R3 · Straddle and OI** — Separate strategy from strike tracking. Show expiry, strike adjustment, lock state, timeframe, matched premium, leg contributions and change from a labelled baseline. Support touch zoom, crosshair and fullscreen. Show decay and short-window spikes together. Make expiry, range and change window the primary OI controls. Move advanced settings off the chart. Open the exact strike, expiry and replay minute from OI.
+- [x] **R4 · Watchlist** — Save instruments, fixed pairs and dynamic ATM pairs as distinct entries. Show tracking mode, expiry and last matched time. Restore saved selections across devices and flag expired contracts without silently rolling them.
+- [x] **R5 · Custom basket scanner** — Let users create, name and edit baskets of selected instruments. Keep basket membership independent of the watchlist. Monitor only selected baskets. Show pair, time, points, percentage change and leg contributions. Open the exact event pair and minute. Exclude stale legs, missing baselines and ATM switches. Measure broker traffic under V3 before expanding concurrent coverage.
+- [x] **R6 · Historical decay** — Offer today versus the previous trading session, current versus previous expiry, multiple historical expiry days and average decay across prior expiries. Align by exchange session time and equivalent days to expiry where applicable. Show available dates, missing observations and sample counts. Disable unavailable comparisons with a reason. Verify expired-contract access under O5.1.
+
+### Redesign checks · 23 December 2026
+
+- Production build, TypeScript, Git whitespace checks and 101 Node tests passed. [Workspace tests](tests/trading-workspace.test.mjs) · [History tests](tests/decay-history.test.mjs)
+- Chrome fixtures covered both themes, phone and desktop widths from 320 to 1440 px, fixed ATM after a spot move, explicit ATM tracking, pinning, fullscreen, saved pairs and seller colours after local reload, OI settings, basket editing and replay from a scanner event. Real cross-device account restoration is still open under V5.
+- A read-only Eureka check used seven directory requests with the existing session. Paired options were found for six NSE indices, four BSE indices, 218 stock underlyings per exchange and 40 MCX entries. Sample chains had a reference and lot size. These counts are a directory snapshot. Live liquidity, exchange sessions, multiplier accuracy and full segment coverage remain open under O2.6.
+- The [basket scanner](app/basket-scanner.tsx) checks the selected basket sequentially while visible. Opening a chart pauses the scan and retains the event list. The first scan locks the nearest eligible ATM pair for each instrument until reset. V3 remains open for broker capacity and sustained load.
+- All four [decay comparisons](app/decay-history.tsx) passed with fixtures. Historical data uses available listed contracts and up to 36 observed fixed-pair sessions per user in this browser. Earlier expiries require stored observations until expired-contract access is verified. Missing minutes remain gaps.
+
+## Earlier implementation and verification · 23 December 2026
 
 - The production build, TypeScript check, 88 Node tests and Git whitespace check passed. Chrome tests with intercepted market data covered 84 + 76 = 160, interval selection, ATM pinning, mobile navigation, visible and fixed volume profiles, Fibonacci persistence and dragging, and comparison panels. These checks used fixtures. Nothing was deployed.
 - **I2 / I3** — Added 16 studies, a timestamp picker and deviation bands for anchored VWAP, drawing tools, estimated volume profiles, benchmark comparison and foreground alerts. [Study tests](tests/indicators.test.mjs) · [Chart tests](tests/chart-tools.test.mjs). I2.6 still needs per-study reference checks and end-to-end template restoration. Ichimoku plots spans within loaded history. Volume Profile distributes candle volume over the candle range.

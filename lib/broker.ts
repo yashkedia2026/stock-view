@@ -1,5 +1,6 @@
 import {
   parseCash,
+  optionUnderlyings,
   parseCommodityIndex,
   searchPage,
   parseIndices,
@@ -252,6 +253,61 @@ export function indices(segment: CashSegment) {
   );
 }
 
+async function underlyingDirectory(segment: DerivativeSegment, filter: string) {
+  const source =
+    segment === "MCXFO" || segment === "NSECO" ? "contracts" : filter;
+  return cached(
+    "option-underlyings-" + segment + "-" + source + "-" + startDay(nowIST()),
+    day,
+    async () => {
+      const contracts = await instruments(segment);
+      if (segment === "MCXFO" || segment === "NSECO")
+        return optionUnderlyings(
+          contracts,
+          contracts.filter((c) => c.kind === "INDEX" || c.kind === "FUT"),
+        );
+      const cash = segment === "NSEFO" ? "NSECM" : "BSECM";
+      const refs = await (filter === "INDEX"
+        ? indices(cash)
+        : instruments(cash));
+      return optionUnderlyings(contracts, refs);
+    },
+  );
+}
+
+export async function searchUnderlyings(
+  q: string,
+  filter: string,
+  exchange: ExchangeFilter,
+  page: number,
+) {
+  const jobs: Promise<Instrument[]>[] = [];
+  for (const segment of ["NSEFO", "BSEFO", "NSECO", "MCXFO"] as const) {
+    if (exchange !== "All" && !segment.startsWith(exchange)) continue;
+    if (segment === "NSECO" || segment === "MCXFO") {
+      if (filter !== "EQ" && (filter !== "INDEX" || segment === "MCXFO"))
+        jobs.push(underlyingDirectory(segment, filter));
+    } else {
+      if (filter === "All" || filter === "INDEX")
+        jobs.push(underlyingDirectory(segment, "INDEX"));
+      if (filter === "All" || filter === "EQ")
+        jobs.push(underlyingDirectory(segment, "EQ"));
+    }
+  }
+  const sources = await Promise.allSettled(jobs);
+  const items = new Map<string, Instrument>();
+  for (const source of sources)
+    if (source.status === "fulfilled")
+      for (const i of source.value) items.set(i.key, i);
+  if (jobs.length && sources.every((s) => s.status === "rejected"))
+    throw Error("Options directory unavailable");
+  return searchPage(
+    findInstruments([...items.values()], q, filter),
+    page,
+    sources.some((s) => s.status === "rejected"),
+  );
+}
+
 // Retain one sorted directory for paging without an unbounded per-query cache.
 let lastSearch:
   { key: string; matches: Instrument[]; until: number } | undefined;
@@ -371,7 +427,11 @@ export async function optionExpiries(
       !contracts.some((c) => c.key === sourceKey && c.symbol === symbol)
     )
       return [];
-    return optionDirectory(contracts, symbol);
+    const source = contracts.find((c) => c.key === sourceKey);
+    const chains = optionDirectory(contracts, symbol);
+    return source?.kind === "FUT"
+      ? chains.filter((chain) => chain.future === source.key)
+      : chains;
   }
   const cashSegment = segment === "BSEFO" ? "BSECM" : "NSECM";
   const matching = contracts.filter((item) => item.symbol === symbol);

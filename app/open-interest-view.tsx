@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ChartColumn, RefreshCw } from "lucide-react";
+import { Dialog } from "radix-ui";
+import { ChartColumn, RefreshCw, SlidersHorizontal, X } from "lucide-react";
 import { market } from "../lib/account";
 import {
   derivativesFor,
@@ -28,7 +29,6 @@ import {
   type DisplayProps,
 } from "./display-controls";
 import { countIn, formatCount, validLot } from "../lib/display";
-import "./open-interest.css";
 
 type Props = DisplayProps & {
   active: Instrument;
@@ -189,23 +189,6 @@ export default function OpenInterestView({
     );
   return (
     <section className="oi-workspace" aria-label="Open Interest">
-      <label className="oi-compare-select">
-        Compare another expiry
-        <select
-          aria-label="Compare expiry"
-          value={compareExpiry}
-          onChange={(e) => setCompareExpiry(e.target.value)}
-        >
-          <option value="">Off</option>
-          {dates
-            .filter((d) => d.date !== chain.date)
-            .map((d) => (
-              <option key={d.date} value={d.date}>
-                {dateLabel(d.date)}
-              </option>
-            ))}
-        </select>
-      </label>
       <ExpiryView
         key={chain.date}
         {...{
@@ -218,6 +201,8 @@ export default function OpenInterestView({
           setDisplay,
           onPair,
           initialTime,
+          compareExpiry,
+          setCompareExpiry,
         }}
       />
       {compareExpiry && dates.find((d) => d.date === compareExpiry) && (
@@ -243,6 +228,8 @@ function ExpiryView({
   setExpiry,
   onPair,
   initialTime,
+  compareExpiry,
+  setCompareExpiry,
   display,
   setDisplay,
 }: Pick<Props, "active" | "quote"> &
@@ -252,6 +239,8 @@ function ExpiryView({
     setExpiry: (date: string) => void;
     onPair?: (expiry: string, strike: number, time?: number) => void;
     initialTime?: number;
+    compareExpiry?: string;
+    setCompareExpiry?: (date: string) => void;
   }) {
   const [range, setRange] = useState(10);
   const [lowerStrike, setLowerStrike] = useState("");
@@ -380,13 +369,17 @@ function ExpiryView({
   );
   return (
     <>
-      <div className="oi-controls">
+      <div className="oi-controls" aria-label="Open interest chart controls">
         <label>
           Expiry
           <select
+            disabled={!setCompareExpiry}
             aria-label="Expiry"
             value={chain.date}
-            onChange={(e) => setExpiry(e.target.value)}
+            onChange={(e) => {
+              if (e.target.value === compareExpiry) setCompareExpiry?.("");
+              setExpiry(e.target.value);
+            }}
           >
             {dates.map((d) => (
               <option key={d.date} value={d.date}>
@@ -409,123 +402,166 @@ function ExpiryView({
             ))}
           </select>
         </label>
-        <label>
-          Min strike
-          <input
-            aria-label="Minimum strike"
-            type="number"
-            value={lowerStrike}
-            placeholder={String(strikes[0]?.strike ?? "")}
-            onChange={(e) => setLowerStrike(e.target.value)}
-          />
-        </label>
-        <label>
-          Max strike
-          <input
-            aria-label="Maximum strike"
-            type="number"
-            value={upperStrike}
-            placeholder={String(strikes.at(-1)?.strike ?? "")}
-            onChange={(e) => setUpperStrike(e.target.value)}
-          />
-        </label>
-        <label>
-          OI change
-          <select
-            aria-label="OI change window"
-            value={period}
-            onChange={(e) => setPeriod(+e.target.value)}
+        <Dialog.Root>
+          <Dialog.Trigger
+            className="oi-settings"
+            aria-label="Advanced open interest settings"
           >
-            {[0, 3, 5, 10, 15, 30, 60, 120, 180].map((n) => (
-              <option key={n} value={n}>
-                {n ? (n < 60 ? n + " min" : n / 60 + " hr") : "Full day"}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Custom window (min)
-          <input
-            aria-label="Custom OI window in minutes"
-            type="number"
-            min={1}
-            max={375}
-            value={period || ""}
-            onChange={(e) => {
-              const value = Number(e.target.value);
-              if (e.target.value === "") setPeriod(0);
-              else if (Number.isFinite(value))
-                setPeriod(Math.max(1, Math.min(375, Math.floor(value))));
-            }}
-          />
-        </label>
-        <DisplayControls {...{ display, setDisplay, fixedUnit }} />
-        <label className="oi-toggle">
-          <input
-            type="checkbox"
-            checked={showPCR}
-            onChange={(e) => setShowPCR(e.target.checked)}
-          />
-          PCR line
-        </label>
-        <label className="oi-toggle">
-          <input
-            type="checkbox"
-            checked={showGreeks}
-            onChange={(e) => setShowGreeks(e.target.checked)}
-          />
-          Estimated Greeks
-        </label>
-        <label className="oi-toggle">
-          <input
-            type="checkbox"
-            checked={showTimeline}
-            onChange={(e) => setShowTimeline(e.target.checked)}
-          />
-          OI timelines
-        </label>
-        <label className="oi-toggle">
-          <input
-            type="checkbox"
-            checked={showBuildup}
-            onChange={(e) => setShowBuildup(e.target.checked)}
-          />
-          Price vs OI
-        </label>
-        {showGreeks && (
-          <>
-            <label>
-              Rate (%)
-              <input
-                aria-label="Greek interest rate percent"
-                type="number"
-                step="0.1"
-                value={rate}
-                onChange={(e) => setRate(+e.target.value)}
-              />
-            </label>
-            <label>
-              Volatility (%)
-              <input
-                aria-label="Greek volatility percent"
-                type="number"
-                step="0.1"
-                min="0.1"
-                value={volatility}
-                onChange={(e) => setVolatility(+e.target.value)}
-              />
-            </label>
-          </>
-        )}
-        <label className="oi-toggle">
-          <input
-            type="checkbox"
-            checked={showMaxPain}
-            onChange={(e) => setShowMaxPain(e.target.checked)}
-          />
-          Max pain
-        </label>
-        <UnitsHelp {...{ inLots, lotSize }} />
+            <SlidersHorizontal />
+            Settings
+          </Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Overlay className="overlay oi-settings-shade" />
+            <Dialog.Content
+              className="oi-settings-sheet"
+              aria-describedby={undefined}
+            >
+              <header>
+                <Dialog.Title>Open interest settings</Dialog.Title>
+                <UnitsHelp {...{ inLots, lotSize }} />
+                <Dialog.Close className="icon" aria-label="Close settings">
+                  <X />
+                </Dialog.Close>
+              </header>
+              {setCompareExpiry && (
+                <label className="oi-compare-select">
+                  Compare expiry
+                  <select
+                    aria-label="Compare expiry"
+                    value={compareExpiry ?? ""}
+                    onChange={(e) => setCompareExpiry?.(e.target.value)}
+                  >
+                    <option value="">Off</option>
+                    {dates
+                      .filter((d) => d.date !== chain.date)
+                      .map((d) => (
+                        <option key={d.date} value={d.date}>
+                          {dateLabel(d.date)}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+              <label>
+                Min strike
+                <input
+                  aria-label="Minimum strike"
+                  type="number"
+                  value={lowerStrike}
+                  placeholder={String(strikes[0]?.strike ?? "")}
+                  onChange={(e) => setLowerStrike(e.target.value)}
+                />
+              </label>
+              <label>
+                Max strike
+                <input
+                  aria-label="Maximum strike"
+                  type="number"
+                  value={upperStrike}
+                  placeholder={String(strikes.at(-1)?.strike ?? "")}
+                  onChange={(e) => setUpperStrike(e.target.value)}
+                />
+              </label>
+              <label>
+                OI change
+                <select
+                  aria-label="OI change window"
+                  value={period}
+                  onChange={(e) => setPeriod(+e.target.value)}
+                >
+                  {[0, 3, 5, 10, 15, 30, 60, 120, 180].map((n) => (
+                    <option key={n} value={n}>
+                      {n ? (n < 60 ? n + " min" : n / 60 + " hr") : "Full day"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Custom window (min)
+                <input
+                  aria-label="Custom OI window in minutes"
+                  type="number"
+                  min={1}
+                  max={375}
+                  value={period || ""}
+                  onChange={(e) => {
+                    const value = Number(e.target.value);
+                    if (e.target.value === "") setPeriod(0);
+                    else if (Number.isFinite(value))
+                      setPeriod(Math.max(1, Math.min(375, Math.floor(value))));
+                  }}
+                />
+              </label>
+              <DisplayControls {...{ display, setDisplay, fixedUnit }} />
+              <label className="oi-toggle">
+                <input
+                  type="checkbox"
+                  checked={showPCR}
+                  onChange={(e) => setShowPCR(e.target.checked)}
+                />
+                PCR line
+              </label>
+              <label className="oi-toggle">
+                <input
+                  type="checkbox"
+                  checked={showGreeks}
+                  onChange={(e) => setShowGreeks(e.target.checked)}
+                />
+                Estimated Greeks
+              </label>
+              <label className="oi-toggle">
+                <input
+                  type="checkbox"
+                  checked={showTimeline}
+                  onChange={(e) => setShowTimeline(e.target.checked)}
+                />
+                OI timelines
+              </label>
+              <label className="oi-toggle">
+                <input
+                  type="checkbox"
+                  checked={showBuildup}
+                  onChange={(e) => setShowBuildup(e.target.checked)}
+                />
+                Price vs OI
+              </label>
+              {showGreeks && (
+                <>
+                  <label>
+                    Rate (%)
+                    <input
+                      aria-label="Greek interest rate percent"
+                      type="number"
+                      step="0.1"
+                      value={rate}
+                      onChange={(e) => setRate(+e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Volatility (%)
+                    <input
+                      aria-label="Greek volatility percent"
+                      type="number"
+                      step="0.1"
+                      min="0.1"
+                      value={volatility}
+                      onChange={(e) => setVolatility(+e.target.value)}
+                    />
+                  </label>
+                </>
+              )}
+              <label className="oi-toggle">
+                <input
+                  type="checkbox"
+                  checked={showMaxPain}
+                  onChange={(e) => setShowMaxPain(e.target.checked)}
+                />
+                Max pain
+              </label>
+              <Dialog.Close className="oi-settings-done">Done</Dialog.Close>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
       </div>
       {!refPrice && range ? (
         <div className="empty oi-empty">

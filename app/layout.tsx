@@ -1,5 +1,11 @@
 import "@fontsource-variable/inter";
 import "./globals.css";
+import "./open-interest.css";
+import "./chart-tools.css";
+import "./indicators.css";
+import "./decay-history.css";
+import "./premium.css";
+import "./workspace.css";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {

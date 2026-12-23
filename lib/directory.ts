@@ -295,3 +295,84 @@ export function searchPage(
     partial,
   };
 }
+
+// Derive selectable underlyings from actual paired contracts. Keep the
+// exchange in every lookup since the same ticker may trade on two venues.
+export function optionUnderlyings(
+  contracts: Instrument[],
+  references: Instrument[],
+) {
+  const bySymbol = new Map(references.map((r) => [r.kind + ":" + r.symbol, r]));
+  const byId = new Map(
+    references
+      .filter((r) => r.contractId && r.contractId !== "-1")
+      .map((r) => [r.contractId, r]),
+  );
+  const futures = contracts.filter(
+    (c) => c.kind === "FUT" && c.instrumentType === 1,
+  );
+  const paired = new Map<string, string>();
+  const selected = new Map<string, Instrument>();
+  for (const c of contracts) {
+    if (
+      (c.kind !== "CE" && c.kind !== "PE") ||
+      !c.expiry ||
+      !c.strike ||
+      c.strike <= 0
+    )
+      continue;
+    const key = [c.segment, c.symbol, c.underlyingId, c.expiry, c.strike].join(
+      ":",
+    );
+    const side = paired.get(key);
+    if (!side) {
+      paired.set(key, c.kind);
+      continue;
+    }
+    if (side === c.kind) continue;
+    let ref: Instrument | undefined;
+    if (c.segment === "MCXFO" || c.segment === "NSECO") {
+      if (!c.underlyingId || c.underlyingId === "-1") continue;
+      if (c.segment === "MCXFO" && !c.indexDerivative) {
+        ref = byId.get(c.underlyingId);
+        if (
+          ref?.kind !== "FUT" ||
+          ref.instrumentType !== 1 ||
+          ref.symbol !== c.symbol
+        )
+          continue;
+      } else if (c.segment === "MCXFO" && c.indexDerivative) {
+        ref = references.find(
+          (i) =>
+            i.kind === "INDEX" &&
+            i.contractId === c.underlyingId &&
+            i.symbol === c.symbol,
+        );
+      } else {
+        ref = futures
+          .filter(
+            (i) =>
+              i.symbol === c.symbol &&
+              i.underlyingId === c.underlyingId &&
+              i.expiry! >= c.expiry!,
+          )
+          .sort((a, b) => a.expiry!.localeCompare(b.expiry!))[0];
+      }
+    } else if (
+      c.segment === "BSEFO" &&
+      !c.indexDerivative &&
+      c.underlyingId &&
+      c.underlyingId !== "-1"
+    ) {
+      ref = byId.get(c.underlyingId);
+      if (ref?.kind !== "EQ") continue;
+    } else
+      ref = bySymbol.get((c.indexDerivative ? "INDEX:" : "EQ:") + c.symbol);
+    if (ref)
+      selected.set(
+        ref.key,
+        ref.symbol === c.symbol ? ref : { ...ref, symbol: c.symbol },
+      );
+  }
+  return [...selected.values()];
+}

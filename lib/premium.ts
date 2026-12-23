@@ -7,6 +7,7 @@ export type Pair = {
   syntheticATM?: boolean;
 };
 export type Layout = Pair & {
+  instrumentKey?: string;
   symbol: string;
   interval: number;
   candles: boolean;
@@ -58,7 +59,10 @@ export function join(chain: Expiry, pair: Pair, data: History, vix?: string) {
     .sort((a, b) => a - b)
     .flatMap((time) => {
       const spot = byId[chain.spot ?? ""]?.get(time)?.price;
-      let moving = pair.follow && spot ? atm(chain, spot) : undefined;
+      const reference = chain.spot
+        ? spot
+        : byId[chain.future ?? ""]?.get(time)?.price;
+      let moving = pair.follow && reference ? atm(chain, reference) : undefined;
       if (pair.follow && pair.syntheticATM && moving) {
         const c = byId[moving.CE!]?.get(time),
           p = byId[moving.PE!]?.get(time);
@@ -169,4 +173,38 @@ export function movement(rows: Sample[], minutes: number) {
     ce: end.ce.price - start.ce.price,
     pe: end.pe.price - start.pe.price,
   };
+}
+
+// Bind once per instrument and session. A missing reference cannot be
+// replaced with the midpoint of an exchange's full strike directory.
+export function fixedATM(
+  chain: Expiry,
+  price: number | undefined,
+  symbol: string,
+): Layout | undefined {
+  if (!price || !Number.isFinite(price) || price <= 0) return;
+  const strike = atm(chain, price)?.strike;
+  if (!strike) return;
+  return {
+    symbol,
+    expiry: chain.date,
+    call: strike,
+    put: strike,
+    follow: false,
+    interval: 1,
+    candles: false,
+    overlay: chain.spot ? "spot" : "future",
+    compare: "",
+  };
+}
+export function recentMovement(rows: Sample[], minutes: number, now: number) {
+  const m = movement(rows, minutes);
+  if (
+    !m ||
+    now - m.end.time < 60 ||
+    now - m.end.time > 150 ||
+    !Number.isFinite(m.percent)
+  )
+    return;
+  return m;
 }
