@@ -10,10 +10,19 @@ import {
   type DisplaySettings,
 } from "../lib/display";
 import { DisplayControls } from "./display-controls";
+import PremiumView from "./premium-view";
+import { useAlerts } from "./use-alerts";
+import type { Layout } from "../lib/premium";
+import { Bell } from "lucide-react";
 import OpenInterestView from "./open-interest-view";
 import type { User } from "@supabase/supabase-js";
 import {
   Activity,
+  Undo2,
+  Redo2,
+  Scan,
+  PanelRight,
+  TableProperties,
   Bookmark,
   BookmarkCheck,
   CandlestickChart,
@@ -25,7 +34,6 @@ import {
   GripVertical,
   Info,
   List,
-  Maximize2,
   Minimize2,
   Moon,
   Plus,
@@ -54,6 +62,15 @@ import {
 } from "../lib/market";
 import { Account, Finder, Mark } from "./ui";
 import Chart from "./chart";
+import { Indicators, nextStudy } from "./indicators";
+import {
+  defaults,
+  presets,
+  type IndicatorSettings,
+  type Study,
+} from "../lib/indicators";
+import { indexBasket } from "../lib/index-volume";
+import { useIndexVolume } from "./use-index-volume";
 import { WatchControls } from "./watch-controls";
 import {
   initialView,
@@ -250,7 +267,14 @@ export default function Terminal({ user }: { user: User | null }) {
 function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const { active, interval, range, list } = state;
   const { user } = app;
-  const oiMode = usePathname() === "/open-interest";
+  const path = usePathname(),
+    premiumMode = path === "/straddle",
+    oiMode = premiumMode || path === "/open-interest";
+  const [pair, setPair] = useState<Layout>();
+  const [pairTime, setPairTime] = useState<number>();
+  const { alerts, notify, popup, setPopup, mute, setMute, sound, clear } =
+    useAlerts(user?.id ?? "local");
+  const [bell, setBell] = useState(false);
   const { quote, quotes, interest, bars, open, delayed, poll, resolve } =
     usePrices(state, !oiMode);
   const display = preferences(state.display);
@@ -262,15 +286,70 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   const counts = contractDisplay(contract, display);
   const showInterest =
     hasOpenInterest(active) && !active.unavailable && !expired(active);
-  const [modal, setModal] = useState<"search" | "account" | null>(null);
+  const [modal, setModal] = useState<
+    "search" | "account" | "indicators" | null
+  >(null);
   const [expanded, setExpanded] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [edit, setEdit] = useState(false);
   const [dark, setDark] = useState(
     () => localStorage.getItem("sv-theme") !== "light",
   );
-  const [volume, setVolume] = useState(true);
-  const [average, setAverage] = useState(false);
+  const indicators = state.indicators ?? defaults;
+  const [editId, setEditId] = useState<string>();
+  const [preview, setPreview] = useState<Study>();
+  const settings = preview
+    ? {
+        ...indicators,
+        studies: indicators.studies.map((s) =>
+          s.id === preview.id ? preview : s,
+        ),
+      }
+    : indicators;
+  const indexVolume = useIndexVolume(
+    active,
+    interval,
+    oiMode ? undefined : bars,
+    settings.studies,
+    quote?.updated,
+  );
+  const [section, setSection] = useState("Library");
+  const [focus, setFocus] = useState(false);
+  const [dataWindow, setDataWindow] = useState(false);
+  const [width, setWidth] = useState<number>();
+  const undo = useRef<IndicatorSettings[]>([]),
+    redo = useRef<IndicatorSettings[]>([]);
+  function changeIndicators(next: IndicatorSettings) {
+    undo.current = [...undo.current.slice(-29), indicators];
+    redo.current = [];
+    update({ indicators: next });
+  }
+  function travel(back: boolean) {
+    const [src, dst] = back ? [undo, redo] : [redo, undo];
+    const next = src.current.pop();
+    if (next) {
+      dst.current.push(indicators);
+      update({ indicators: next });
+    }
+  }
+  function toggleFocus() {
+    setFocus(!focus);
+    if (focus && document.fullscreenElement) void document.exitFullscreen();
+    if (!focus && !document.fullscreenElement)
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+  }
+  useEffect(() => {
+    function sync() {
+      if (!document.fullscreenElement) setFocus(false);
+    }
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  function openIndicators(id?: string, view = "Library") {
+    setSection(view);
+    setEditId(id);
+    setModal("indicators");
+  }
   const [reset, setReset] = useState(0);
   const [notice, setNotice] = useState("");
   const [drag, setDrag] = useState<number>();
@@ -366,11 +445,13 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
   }, [notice]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (!modal && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setModal("search");
       }
       if (e.key === "Escape" && !modal && !e.defaultPrevented) {
+        setFocus(false);
+        setDataWindow(false);
         setExpanded(false);
         setDrawer(false);
       }
@@ -384,7 +465,8 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
         "terminal " +
         (dark ? "dark" : "light") +
         (expanded ? " expanded" : "") +
-        (drawer ? " drawer" : "")
+        (drawer ? " drawer" : "") +
+        (oiMode ? "" : " price-workspace" + (focus ? " focus-chart" : ""))
       }
     >
       <header className="top">
@@ -413,7 +495,13 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               href: "/open-interest",
               name: "Open Interest",
               icon: ChartColumn,
-              current: oiMode,
+              current: oiMode && !premiumMode,
+            },
+            {
+              href: "/straddle",
+              name: "Straddle",
+              icon: Activity,
+              current: premiumMode,
             },
           ].map(({ href, name, icon: Icon, current }) => (
             <a
@@ -450,6 +538,50 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           </button>
         </nav>
         <div className="spacer" />
+        <button
+          className="icon"
+          aria-label="Alert history"
+          onClick={() => {
+            setBell(!bell);
+            setPopup("");
+          }}
+        >
+          <Bell />
+          {alerts.length || ""}
+        </button>
+        {(bell || popup) && (
+          <aside className="alert-log">
+            <button
+              onClick={() => {
+                setBell(false);
+                setPopup("");
+              }}
+            >
+              Close
+            </button>
+            {bell ? (
+              <>
+                <button onClick={() => setMute(!mute)}>
+                  {mute ? "Unmute" : "Mute"}
+                </button>
+                <button onClick={sound}>Test sound</button>
+                <button onClick={clear}>Clear</button>
+                <p>Foreground only · IST</p>
+                {alerts.map((a, i) => (
+                  <p key={i}>
+                    {new Date(a.time * 1000)
+                      .toISOString()
+                      .slice(0, 16)
+                      .replace("T", " ")}{" "}
+                    · {a.message}
+                  </p>
+                ))}
+              </>
+            ) : (
+              popup
+            )}
+          </aside>
+        )}
         <FeedStatus
           {...{ open, delayed, poll }}
           ended={
@@ -485,7 +617,17 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           )}
         </button>
       </header>
-      <div className="body">
+      <div
+        className="body"
+        style={
+          {
+            "--watch-width":
+              (width ?? indicators.watchWidth)
+                ? (width ?? indicators.watchWidth) + "px"
+                : undefined,
+          } as React.CSSProperties
+        }
+      >
         <section className="main-chart">
           <div className="summary">
             <div className="security">
@@ -531,8 +673,43 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
               )}
             </div>
           </div>
-          {oiMode ? (
+          {premiumMode ? (
+            <PremiumView
+              user={user?.id ?? "local"}
+              key={active.key}
+              active={active}
+              pair={pair?.symbol === active.symbol ? pair : undefined}
+              setPair={setPair}
+              time={pairTime}
+              setTime={setPairTime}
+              pick={pick}
+              layouts={state.layouts ?? {}}
+              save={(layouts) => update({ layouts })}
+              notify={notify}
+            />
+          ) : oiMode ? (
             <OpenInterestView
+              initialExpiry={
+                pair?.symbol === active.symbol ? pair.expiry : undefined
+              }
+              initialTime={
+                pair?.symbol === active.symbol ? pairTime : undefined
+              }
+              onPair={(expiry, strike, time) => {
+                setPairTime(time);
+                setPair({
+                  symbol: active.symbol,
+                  expiry,
+                  call: strike,
+                  put: strike,
+                  follow: false,
+                  interval: 1,
+                  candles: false,
+                  overlay: "spot",
+                  compare: "",
+                });
+                window.history.pushState(null, "", "/straddle");
+              }}
               key={active.key}
               active={active}
               quote={quote}
@@ -586,37 +763,166 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                   </Popover.Root>
                 </div>
                 <div className="tools">
+                  <button
+                    className="indicators"
+                    aria-label="Indicators"
+                    onClick={() => openIndicators()}
+                  >
+                    <Activity />
+                    <span>Indicators</span>
+                  </button>
                   <Popover.Root>
                     <Popover.Trigger
-                      className="indicators"
-                      aria-label="Indicators"
+                      className="quick-studies"
+                      aria-label="Indicator shortcuts"
                     >
-                      <Activity />
-                      <span>Indicators</span>
+                      <ChevronDown />
                     </Popover.Trigger>
-                    <Popover.Content
-                      align="end"
-                      sideOffset={9}
-                      className="menu"
-                    >
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={volume}
-                          onChange={(e) => setVolume(e.target.checked)}
-                        />
-                        Volume
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={average}
-                          onChange={(e) => setAverage(e.target.checked)}
-                        />
-                        20-period moving average
-                      </label>
-                    </Popover.Content>
+                    <Popover.Portal>
+                      <Popover.Content
+                        className="menu study-menu"
+                        align="end"
+                        sideOffset={8}
+                        collisionPadding={8}
+                      >
+                        <Popover.Close
+                          onClick={() => openIndicators(undefined, "On chart")}
+                        >
+                          On chart ({indicators.studies.length})
+                        </Popover.Close>
+                        <Popover.Close
+                          onClick={() => openIndicators(undefined, "Templates")}
+                        >
+                          Manage templates
+                        </Popover.Close>
+                        <Popover.Close
+                          onClick={() => setDataWindow(!dataWindow)}
+                        >
+                          <TableProperties /> {dataWindow ? "Close" : "Open"}{" "}
+                          data window
+                        </Popover.Close>
+                        <div className="menu-pair">
+                          <Popover.Close
+                            disabled={!undo.current.length}
+                            onClick={() => travel(true)}
+                          >
+                            <Undo2 /> Undo
+                          </Popover.Close>
+                          <Popover.Close
+                            disabled={!redo.current.length}
+                            onClick={() => travel(false)}
+                          >
+                            <Redo2 /> Redo
+                          </Popover.Close>
+                        </div>
+                        <Popover.Close
+                          disabled={!indicators.studies.length}
+                          onClick={() =>
+                            changeIndicators({
+                              ...indicators,
+                              studies: indicators.studies.map((s) => ({
+                                ...s,
+                                hidden: indicators.studies.some(
+                                  (i) => !i.hidden,
+                                ),
+                              })),
+                            })
+                          }
+                        >
+                          {indicators.studies.some((i) => !i.hidden)
+                            ? "Hide all"
+                            : "Show all"}
+                        </Popover.Close>
+                        <Popover.Close
+                          disabled={!indicators.studies.length}
+                          onClick={() =>
+                            changeIndicators({
+                              ...indicators,
+                              studies: [],
+                              sizes: undefined,
+                            })
+                          }
+                        >
+                          Remove all indicators
+                        </Popover.Close>
+                        <Popover.Close
+                          onClick={() =>
+                            changeIndicators({
+                              ...indicators,
+                              sizes: undefined,
+                              watchWidth: undefined,
+                            })
+                          }
+                        >
+                          Reset pane sizes
+                        </Popover.Close>
+                        <Popover.Close onClick={toggleFocus}>
+                          {focus ? "Exit focus mode" : "Focus mode"}
+                        </Popover.Close>
+                        {!!indicators.favourites.length && (
+                          <small>Favourites</small>
+                        )}
+                        {indicators.favourites.map((kind) => (
+                          <Popover.Close
+                            key={kind}
+                            onClick={() =>
+                              changeIndicators({
+                                ...indicators,
+                                studies: [
+                                  ...indicators.studies,
+                                  nextStudy(kind, indicators.studies),
+                                ],
+                              })
+                            }
+                          >
+                            <Plus /> {kind}
+                          </Popover.Close>
+                        ))}
+                        <small>Apply template</small>
+                        {[...indicators.templates, ...presets].map((t) => (
+                          <Popover.Close
+                            key={t.name}
+                            onClick={() =>
+                              changeIndicators({
+                                ...indicators,
+                                studies: t.studies,
+                                sizes: undefined,
+                              })
+                            }
+                          >
+                            {t.name}
+                          </Popover.Close>
+                        ))}
+                      </Popover.Content>
+                    </Popover.Portal>
                   </Popover.Root>
+                  <button
+                    className="icon pane-tool"
+                    aria-label="Undo indicator change"
+                    title="Undo"
+                    disabled={!undo.current.length}
+                    onClick={() => travel(true)}
+                  >
+                    <Undo2 />
+                  </button>
+                  <button
+                    className="icon pane-tool"
+                    aria-label="Redo indicator change"
+                    title="Redo"
+                    disabled={!redo.current.length}
+                    onClick={() => travel(false)}
+                  >
+                    <Redo2 />
+                  </button>
+                  <button
+                    className="icon pane-tool"
+                    title="Data window"
+                    aria-label="Data window"
+                    aria-pressed={dataWindow}
+                    onClick={() => setDataWindow(!dataWindow)}
+                  >
+                    <TableProperties />
+                  </button>
                   <button
                     className="icon"
                     onClick={() => setReset((n) => n + 1)}
@@ -626,12 +932,19 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                     <Expand />
                   </button>
                   <button
-                    className="icon desktop"
+                    className="icon focus-toggle"
+                    title={focus ? "Exit focus mode" : "Focus mode"}
+                    onClick={toggleFocus}
+                  >
+                    {focus ? <Minimize2 /> : <Scan />}
+                  </button>
+                  <button
+                    className="icon desktop watch-toggle"
                     title="Toggle watchlist"
                     aria-label="Toggle watchlist"
                     onClick={() => setExpanded(!expanded)}
                   >
-                    {expanded ? <Minimize2 /> : <Maximize2 />}
+                    <PanelRight />
                   </button>
                 </div>
               </div>
@@ -653,7 +966,34 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                   counts={counts}
                   points={!!points}
                   key={active.key + interval}
-                  {...{ bars, interval, range, average, volume, reset, dark }}
+                  settings={settings}
+                  watchlist={list}
+                  drawings={state.chartDrawings?.[active.key]}
+                  changeDrawings={(drawings) =>
+                    update({
+                      chartDrawings: {
+                        ...state.chartDrawings,
+                        [active.key]: drawings,
+                      },
+                    })
+                  }
+                  alertRules={state.chartAlerts?.[active.key]}
+                  changeAlertRules={(rules) =>
+                    update({
+                      chartAlerts: {
+                        ...state.chartAlerts,
+                        [active.key]: rules,
+                      },
+                    })
+                  }
+                  notifyAlert={notify}
+                  indexVolume={indexVolume}
+                  change={changeIndicators}
+                  templates={() => openIndicators(undefined, "Templates")}
+                  dataWindow={dataWindow}
+                  closeData={() => setDataWindow(false)}
+                  onEdit={openIndicators}
+                  {...{ bars, interval, range, active, reset, dark }}
                 />
               ) : (
                 <div className="empty graph">
@@ -702,38 +1042,71 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                 <small>
                   {time ? "Last quote " + time + " IST" : "IST (UTC+5:30)"}
                 </small>
+                <button
+                  className="stats-toggle"
+                  title={
+                    indicators.compact ? "Show statistics" : "Hide statistics"
+                  }
+                  onClick={() =>
+                    changeIndicators({
+                      ...indicators,
+                      compact: !indicators.compact,
+                    })
+                  }
+                >
+                  {indicators.compact ? <ChevronUp /> : <ChevronDown />}
+                </button>
               </div>
-              <div className={showInterest ? "stats with-oi" : "stats"}>
-                {Object.entries({
-                  Open: quote?.open,
-                  High: quote?.high,
-                  Low: quote?.low,
-                  "Prev. close": quote?.previous,
-                  Volume: quote?.volume,
-                }).map(([label, v]) => (
-                  <div key={label}>
-                    <small>
-                      {label === "Volume" ? "Vol (" + counts.unit + ")" : label}
-                    </small>
-                    <b>
-                      {v == null
-                        ? "—"
-                        : label === "Volume"
-                          ? counts.format(v)
-                          : money(v)}
-                    </b>
-                  </div>
-                ))}
-                {showInterest && (
-                  <InterestStat
-                    key={active.key}
-                    data={interest[active.key]}
-                    contract={chartName}
-                    item={contract}
-                    display={display}
-                  />
-                )}
-              </div>
+              {!indicators.compact && (
+                <div className={showInterest ? "stats with-oi" : "stats"}>
+                  {Object.entries({
+                    Open: quote?.open,
+                    High: quote?.high,
+                    Low: quote?.low,
+                    "Prev. close": quote?.previous,
+                    Volume: indexVolume
+                      ? indexVolume.shares
+                      : active.kind === "INDEX" &&
+                          !(quote?.volume && quote.volume > 0)
+                        ? undefined
+                        : quote?.volume,
+                  }).map(([label, v]) => (
+                    <div
+                      key={label}
+                      title={
+                        label === "Volume" && indexVolume?.sessionTime
+                          ? "Constituent shares as of " +
+                            indexVolume.sessionTime
+                          : undefined
+                      }
+                    >
+                      <small>
+                        {label === "Volume"
+                          ? indexVolume
+                            ? "Session (shares)"
+                            : "Vol (" + counts.unit + ")"
+                          : label}
+                      </small>
+                      <b>
+                        {v == null || !Number.isFinite(v)
+                          ? "—"
+                          : label === "Volume"
+                            ? counts.format(v)
+                            : money(v)}
+                      </b>
+                    </div>
+                  ))}
+                  {showInterest && (
+                    <InterestStat
+                      key={active.key}
+                      data={interest[active.key]}
+                      contract={chartName}
+                      item={contract}
+                      display={display}
+                    />
+                  )}
+                </div>
+              )}
             </>
           )}
         </section>
@@ -745,6 +1118,34 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           />
         )}
         <aside id="workspace-watchlist">
+          {!oiMode && (
+            <div
+              className="watch-resize"
+              title="Drag to resize watchlist"
+              onPointerDown={(e) =>
+                e.currentTarget.setPointerCapture(e.pointerId)
+              }
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId))
+                  setWidth(
+                    Math.max(
+                      300,
+                      Math.min(
+                        window.innerWidth - 660,
+                        window.innerWidth - e.clientX,
+                        560,
+                      ),
+                    ),
+                  );
+              }}
+              onPointerCancel={() => setWidth(undefined)}
+              onPointerUp={() => {
+                if (width)
+                  changeIndicators({ ...indicators, watchWidth: width });
+                setWidth(undefined);
+              }}
+            />
+          )}
           <div className="section-title">
             <h2>Watchlist</h2>
             <span aria-live="polite">
@@ -938,6 +1339,20 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
           </div>
         </aside>
       </div>
+      {modal === "indicators" && (
+        <Indicators
+          instrument={active.key}
+          settings={indicators}
+          change={changeIndicators}
+          initialView={section}
+          preview={setPreview}
+          index={active.kind === "INDEX"}
+          canUseFutures={!!indexBasket(active)}
+          close={() => setModal(null)}
+          editId={editId}
+          bars={bars ?? []}
+        />
+      )}
       {modal === "search" && (
         <Finder
           list={list}

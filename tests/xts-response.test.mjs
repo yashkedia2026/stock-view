@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  checkRejection,
+  reuseOrLogin,
   XtsError,
   xtsResult,
   marketFailure,
@@ -121,4 +123,86 @@ test("login errors only expose a safe category, never the submitted value", asyn
   assert.deepEqual(marketFailure(Error("private data")), {
     reason: "unexpected",
   });
+});
+
+test("cache age alone cannot force a login, including when validation is unavailable", async () => {
+  let count = 0;
+  const login = async () => {
+    count++;
+    return "new";
+  };
+  assert.equal(await reuseOrLogin("old", async () => true, login), "old");
+  await assert.rejects(
+    reuseOrLogin(
+      "old",
+      async () => {
+        throw Error("timeout");
+      },
+      login,
+    ),
+    /timeout/,
+  );
+  assert.equal(count, 0);
+  assert.equal(await reuseOrLogin("old", async () => false, login), "new");
+  assert.equal(count, 1);
+  assert.equal(
+    await reuseOrLogin(undefined, async () => assert.fail(), login),
+    "new",
+  );
+});
+
+test("only a confirmed authentication rejection allows recovery after a generic 400", async () => {
+  const error = new XtsError(path, 400, "rejected");
+  await assert.rejects(
+    checkRejection(error, async () => true),
+    error,
+  );
+  await assert.rejects(
+    checkRejection(error, async () => {
+      throw Error("timeout");
+    }),
+    /timeout/,
+  );
+  assert.equal(await checkRejection(error, async () => false), null);
+  for (const other of [
+    new XtsError(path, 400, "instrument"),
+    new XtsError(path, 429, "rate-limited"),
+    new XtsError("instruments/indexlist", 400, "rejected"),
+  ]) {
+    await assert.rejects(
+      checkRejection(other, async () => assert.fail()),
+      other,
+    );
+  }
+});
+
+test("explicit session errors in alternate message fields are recognized without exposing responses", async () => {
+  for (const body of [
+    { message: "Session has been revoked" },
+    { error: { message: "Access token is not valid" } },
+  ]) {
+    assert.equal(
+      await xtsResult(Response.json(body, { status: 400 }), path),
+      null,
+    );
+    await assert.rejects(
+      xtsResult(Response.json(body, { status: 400 }), "auth/login"),
+      XtsError,
+    );
+  }
+});
+
+test("Eureka missing authorization on data requests renews the session only for the observed rejection", async () => {
+  const error = (
+    code = "e-session-0006",
+    description = "Token/Authorization not found",
+  ) => Response.json({ type: "error", code, description }, { status: 400 });
+  for (const endpoint of ["instruments/quotes", "instruments/ohlc"])
+    assert.equal(await xtsResult(error(), endpoint), null);
+  await assert.rejects(xtsResult(error(), "auth/login"), XtsError);
+  await assert.rejects(xtsResult(error("other"), path), XtsError);
+  await assert.rejects(
+    xtsResult(error(undefined, "Request rejected"), path),
+    XtsError,
+  );
 });

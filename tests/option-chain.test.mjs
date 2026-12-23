@@ -2,12 +2,32 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   chainRows,
+  maxPain,
+  estimateGreeks,
   minuteAt,
   nearest,
   optionDirectory,
   parseMinutes,
   totals,
 } from "../lib/option-chain.ts";
+
+test("max pain uses complete call and put OI and returns the minimum payout strike", () => {
+  const rows = [
+    { strike: 90, call: { oi: 10 }, put: { oi: 1 } },
+    { strike: 100, call: { oi: 1 }, put: { oi: 1 } },
+    { strike: 110, call: { oi: 1 }, put: { oi: 10 } },
+  ];
+  assert.equal(maxPain(rows), 100);
+  assert.equal(maxPain([{ strike: 1, call: { oi: 3 }, put: {} }]), undefined);
+});
+
+test("estimated Black-Scholes Greeks are finite and call/put deltas differ", () => {
+  const call = estimateGreeks("call", 100, 100, 0.25, 6.5, 20);
+  const put = estimateGreeks("put", 100, 100, 0.25, 6.5, 20);
+  assert.ok(call && put && call.delta > 0 && put.delta < 0);
+  assert.ok(call.gamma > 0 && call.vega > 0 && Number.isFinite(call.theta));
+  assert.equal(estimateGreeks("call", 100, 100, 0, 6.5, 20), undefined);
+});
 
 const option = {
   symbol: "NIFTY",

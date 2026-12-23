@@ -103,5 +103,12 @@ export function contractDisplay(item: Instrument, settings: DisplaySettings) {
   const inLots = item.segment === "MCXFO" || item.segment === "NSECO";
   const format = (n?: number, full = false) =>
     formatCount(countIn(n, unit, item.lotSize, inLots), settings.format, full);
-  return { unit, format };
+  const average = (n: number) =>
+    formatCount(
+      unit === "Lots" && !inLots && validLot(item.lotSize)
+        ? n / item.lotSize
+        : n,
+      settings.format,
+    );
+  return { unit, format, average };
 }

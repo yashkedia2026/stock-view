@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   candles,
+  priorCandles,
   configured,
   openInterest,
   optionExpiries,
@@ -9,11 +10,21 @@ import {
   quotes,
   search,
   instruments,
+  indices,
 } from "../../../lib/broker";
 import { filters } from "../../../lib/directory";
 import { marketFailure } from "../../../lib/xts-response";
+import {
+  liveVolume,
+  pastVolumes,
+  recentVolumes,
+  volumePage,
+} from "../../../lib/index-feed";
+import { baskets, batchSize, recentLimit } from "../../../lib/index-volume";
 import { database } from "../../../lib/cache";
 import {
+  startDay,
+  nowIST,
   starterSymbols,
   intervals,
   exchanges,
@@ -58,6 +69,9 @@ export async function GET(req: NextRequest) {
       if (!token || !(await database.auth.getUser(token)).data.user)
         return reply({ error: "Sign in required" }, 401);
     } else if (!local) return reply({ error: "Authentication required" }, 403);
+    if (action === "indices") {
+      return reply(await indices("NSECM"));
+    }
     if (action === "initial") {
       stage = "initial";
       const stocks = await instruments("NSECM");
@@ -134,6 +148,33 @@ export async function GET(req: NextRequest) {
         return reply({ error: "Invalid source" }, 400);
       return reply(await optionExpiries(segment, symbol, source));
     }
+    if (action === "index-volume") {
+      const symbol = query.get("symbol");
+      const mode = query.get("mode");
+      const today = startDay(nowIST());
+      if (
+        (symbol !== "NIFTY" && symbol !== "BANKNIFTY") ||
+        query.get("day") !== String(today)
+      )
+        return reply({ error: "Invalid index or session" }, 400);
+      stage = "index-volume";
+      requestDetails = { instrument: symbol };
+      if (mode === "session") return reply(await liveVolume(symbol, today));
+      if (mode === "year") {
+        const year = Number(query.get("year"));
+        const current = new Date(today * 1000).getUTCFullYear();
+        if (Number.isInteger(year) && year <= current && year >= current - 10)
+          return reply(await pastVolumes(symbol, today, year));
+      }
+      const offset = Number(query.get("offset"));
+      if (Number.isInteger(offset) && offset >= 0 && offset % batchSize === 0) {
+        if (mode === "minutes" && offset < baskets[symbol].size)
+          return reply(await volumePage(symbol, today, offset, req.signal));
+        if (mode === "recent" && offset < recentLimit)
+          return reply(await recentVolumes(symbol, today, offset, req.signal));
+      }
+      return reply({ error: "Invalid index volume request" }, 400);
+    }
     const keys = (query.get("ids") ?? "").split(",");
     if (keys.length > 50 || !keys.every((k) => validKey.test(k)))
       return reply({ error: "Invalid instrument" }, 400);
@@ -165,7 +206,18 @@ export async function GET(req: NextRequest) {
     if (action === "oi-history") {
       if (keys.length > 4) return reply({ error: "Too many contracts" }, 400);
       stage = "oi-history";
-      return reply(await optionHistory(keys, req.signal));
+      const date = query.get("date");
+      const today = startDay(nowIST());
+      const start = date === null ? today : Date.parse(date) / 1000;
+      if (
+        !Number.isFinite(start) ||
+        start > today ||
+        start < today - 365 * 86400 ||
+        (date !== null &&
+          new Date(start * 1000).toISOString().slice(0, 10) !== date)
+      )
+        return reply({ error: "Invalid session" }, 400);
+      return reply(await optionHistory(keys, req.signal, start));
     }
     if (action === "oi" || action === "oi-snapshot") {
       if (keys.some((key) => key.includes("CM-")))
@@ -176,10 +228,14 @@ export async function GET(req: NextRequest) {
       );
     }
     const interval = query.get("interval") || "";
-    if (action === "candles" && Object.hasOwn(intervals, interval)) {
-      stage = "candles";
+    if (
+      (action === "candles" || action === "prior") &&
+      Object.hasOwn(intervals, interval)
+    ) {
+      stage = action;
+      const load = action === "prior" ? priorCandles : candles;
       requestDetails = { instrument: keys[0], interval };
-      return reply(await candles(keys[0], interval as Interval));
+      return reply(await load(keys[0], interval as Interval));
     }
     return reply({ error: "Unknown request" }, 400);
   } catch (error) {

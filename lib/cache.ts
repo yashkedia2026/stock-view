@@ -19,7 +19,7 @@ export async function invalidateToken(token: string) {
   if (database) {
     const { error } = await database
       .from("market_cache")
-      .update({ expires_at: new Date(0).toISOString() })
+      .update({ payload: null, expires_at: new Date(0).toISOString() })
       .eq("id", "xts-session")
       .eq("payload", JSON.stringify(token));
     if (error) throw Error("Session expiry failed");
@@ -30,7 +30,7 @@ export async function invalidateToken(token: string) {
 async function shared<T>(
   key: string,
   seconds: number,
-  load: () => Promise<T>,
+  load: (expired?: T) => Promise<T>,
 ): Promise<T> {
   if (!database) return load();
   const owner = crypto.randomUUID();
@@ -50,7 +50,7 @@ async function shared<T>(
     if (lock.error) throw Error("Cache unavailable");
     if (lock.data) {
       try {
-        const result = await load();
+        const result = await load(data?.payload ?? undefined);
         const saved = await table
           .update({
             payload: result,
@@ -79,13 +79,16 @@ async function shared<T>(
 export async function cached<T>(
   key: string,
   seconds: number,
-  load: () => Promise<T>,
+  load: (expired?: T) => Promise<T>,
   distributed = false,
 ): Promise<T> {
   const entry = memory.get(key);
   if (entry && entry.expires > Date.now()) return entry.value as T;
   if (pending.has(key)) return pending.get(key) as Promise<T>;
-  const job = distributed ? shared(key, seconds, load) : load();
+  const job =
+    distributed && database
+      ? shared(key, seconds, load)
+      : load(entry?.value as T | undefined);
   pending.set(key, job);
   try {
     const value = await job;

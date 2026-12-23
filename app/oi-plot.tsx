@@ -39,6 +39,9 @@ export function InterestPlot({
   atm,
   showPCR,
   loading,
+  expiry,
+  onPair,
+  selectedTime,
 }: {
   rows: ChainRow[];
   display: DisplaySettings;
@@ -51,6 +54,9 @@ export function InterestPlot({
   atm?: number;
   showPCR: boolean;
   loading: boolean;
+  expiry: string;
+  onPair?: (expiry: string, strike: number, time?: number) => void;
+  selectedTime?: number;
 }) {
   const { format, percentChange } = display;
   const changeUnit = percentChange ? "%" : unit;
@@ -528,6 +534,13 @@ export function InterestPlot({
         <div>
           <small>Strike ({isIndex ? "pts" : "₹"})</small>
           <b>{exact(current.strike)}</b>
+          {onPair && (
+            <button
+              onClick={() => onPair(expiry, current.strike, selectedTime)}
+            >
+              Open pair
+            </button>
+          )}
           <small>PCR {current.pcr?.toFixed(2) ?? "—"}</small>
         </div>
         <table>

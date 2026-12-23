@@ -1,0 +1,103 @@
+.advanced-chart-button[aria-expanded="true"],
+.chart-tools button[aria-pressed="true"] {
+  color: var(--accent);
+}
+.chart-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-block: 7px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+}
+.chart-tool-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.chart-tools select,
+.chart-tools input:not([type="checkbox"]),
+.chart-tools button {
+  min-height: 28px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--top);
+  color: var(--ink);
+  padding: 3px 6px;
+}
+.chart-tools button:disabled {
+  opacity: .5;
+}
+.chart-tools button:not(:disabled):hover {
+  border-color: var(--focus);
+}
+.chart-tools input[type="number"] {
+  width: 90px;
+}
+.chart-tools input[type="checkbox"] {
+  accent-color: var(--focus);
+}
+.chart-tools output {
+  color: var(--muted);
+}
+.pane-stack[data-drawing-tool] .plot {
+  cursor: crosshair;
+  touch-action: none;
+}
+.chart-panel-grid {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.chart-panel-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.chart-panel-grid[data-count="1"] > .chart-panel {
+  border: 0;
+  border-radius: 0;
+  min-height: 0;
+  overflow: visible;
+}
+.chart-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 230px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.comparison-chart {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 220px;
+}
+.comparison-chart header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 8px;
+  padding: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.comparison-chart strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.comparison-chart > div {
+  flex: 1;
+  min-height: 0;
+}
+@media (max-width: 700px) {
+  .chart-panel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

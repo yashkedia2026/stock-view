@@ -16,7 +16,13 @@ import {
   type Snapshot,
 } from "./option-chain";
 import { cached, invalidateToken } from "./cache";
-import { XtsError, xtsCredential, xtsResult } from "./xts-response";
+import {
+  checkRejection,
+  reuseOrLogin,
+  XtsError,
+  xtsCredential,
+  xtsResult,
+} from "./xts-response";
 import {
   aggregate,
   commodity,
@@ -43,7 +49,12 @@ const appKey = xtsCredential(process.env.XTS_APP_KEY);
 const secretKey = xtsCredential(process.env.XTS_SECRET_KEY);
 export const configured = Boolean(appKey && secretKey);
 type Params = Record<string, string | number>;
-async function call(path: string, params: object, token?: string) {
+async function call(
+  path: string,
+  params: object,
+  token?: string,
+  timeout = 18000,
+) {
   const get = path === "instruments/ohlc" || path === "instruments/indexlist";
   const query = get
     ? "?" + new URLSearchParams(params as Record<string, string>)
@@ -57,7 +68,7 @@ async function call(path: string, params: object, token?: string) {
     body: get ? undefined : JSON.stringify(params),
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.timeout(18000),
+    signal: AbortSignal.timeout(timeout),
   }).catch((error) => {
     throw new XtsError(
       path,
@@ -70,30 +81,58 @@ async function call(path: string, params: object, token?: string) {
 // Only pause new login attempts from this worker. A valid shared session
 // created elsewhere must remain usable immediately.
 let retryLoginAt = 0;
+async function login(): Promise<string> {
+  if (Date.now() < retryLoginAt) {
+    throw new XtsError("auth/login", 0, "login-cooldown");
+  }
+  const result = await call("auth/login", {
+    appKey,
+    secretKey,
+    source: "WEBAPI",
+  }).catch((error) => {
+    if (error instanceof XtsError && error.status >= 400 && error.status < 500)
+      retryLoginAt = Date.now() + 30_000;
+    throw error;
+  });
+  if (!result?.token) throw Error("Eureka login failed");
+  return String(result.token);
+}
+
+// Keep probe + login inside the 30-second shared cache lease. Concurrent
+// quote and candle failures on one worker share a single read-only probe.
+let probe:
+  { token: string; until: number; result: Promise<boolean> } | undefined;
+// The index directory can succeed without a usable market-data session.
+const probeKey = "NSECM-26000";
+function quoteParams(batch: string[]) {
+  return {
+    instruments: batch.map(tradingKey),
+    xtsMessageCode: 1501,
+    publishFormat: "JSON",
+  };
+}
+function validateSession(token: string) {
+  if (probe?.token === token && probe.until > Date.now()) return probe.result;
+  const result = call(
+    "instruments/quotes",
+    quoteParams([probeKey]),
+    token,
+    6000,
+  ).then((data) => {
+    if (data === null) return false;
+    if (!Array.isArray(data.listQuotes) || !data.listQuotes.length)
+      throw new XtsError("instruments/quotes", 200, "invalid-response");
+    return true;
+  });
+  probe = { token, until: Date.now() + 10000, result };
+  return result;
+}
+
 async function session(): Promise<string> {
-  return cached(
+  return cached<string>(
     "xts-session",
     23 * 3600,
-    async () => {
-      if (Date.now() < retryLoginAt) {
-        throw new XtsError("auth/login", 0, "login-cooldown");
-      }
-      const result = await call("auth/login", {
-        appKey,
-        secretKey,
-        source: "WEBAPI",
-      }).catch((error) => {
-        if (
-          error instanceof XtsError &&
-          error.status >= 400 &&
-          error.status < 500
-        )
-          retryLoginAt = Date.now() + 30_000;
-        throw error;
-      });
-      if (!result?.token) throw Error("Eureka login failed");
-      return String(result.token);
-    },
+    (previous) => reuseOrLogin(previous, validateSession, login),
     true,
   );
 }
@@ -103,13 +142,22 @@ async function broker(path: string, params: object, minIntervalMs = 0) {
     // The next Excel page is requested only after this one returns. Count
     // time spent waiting for XTS toward the interval, including on auth retries.
     const start = performance.now();
-    const result = await call(path, params, token);
+    const result = await call(path, params, token).catch((error) =>
+      i === 0
+        ? checkRejection(error, () => validateSession(token))
+        : Promise.reject(error),
+    );
     if (minIntervalMs) {
       const remaining = Math.ceil(minIntervalMs - (performance.now() - start));
       if (remaining > 0)
         await new Promise((resolve) => setTimeout(resolve, remaining));
     }
     if (result !== null) return result;
+    console.warn("XTS authentication rejected", {
+      endpoint: path,
+      retry: i === 0,
+    });
+    if (probe?.token === token) probe = undefined;
     await invalidateToken(token);
   }
   throw Error("Session expired");
@@ -125,6 +173,11 @@ function parseListing(fields: string[], segment: Segment, today: string) {
 // Audit the raw feed with the same rules as the finder. Load one segment at a time.
 export async function auditCoverage() {
   const groups: Coverage = {};
+  // Validate the shared session before requesting large master files.
+  await quoteBatch([probeKey]);
+  const nse = await broker("instruments/indexlist", {
+    exchangeSegment: codes.NSECM,
+  });
   const today = new Date(nowIST() * 1000).toISOString().slice(0, 10);
   for (const segment of searchSegments("All", "All")) {
     const master: string = await broker("instruments/master", {
@@ -140,9 +193,12 @@ export async function auditCoverage() {
     }
     if (!included) throw Error("Missing instrument directory");
     if (segment === "NSECM" || segment === "BSECM") {
-      const { indexList } = await broker("instruments/indexlist", {
-        exchangeSegment: codes[segment],
-      });
+      const { indexList } =
+        segment === "NSECM"
+          ? nse
+          : await broker("instruments/indexlist", {
+              exchangeSegment: codes[segment],
+            });
       const count = parseIndices(segment, indexList).length;
       if (!count) throw Error("Missing index directory");
       countListing(groups, segment, "INDEX", "directory", true, count);
@@ -239,15 +295,15 @@ function tradingKey(key: string) {
     exchangeInstrumentID: Number(id),
   };
 }
-async function quoteBatch(batch: string[], minIntervalMs = 0) {
+async function quoteBatch(
+  batch: string[],
+  minIntervalMs = 0,
+  requireQuantity = false,
+) {
   const out: Record<string, Quote> = {};
   const result = await broker(
     "instruments/quotes",
-    {
-      instruments: batch.map(tradingKey),
-      xtsMessageCode: 1501,
-      publishFormat: "JSON",
-    },
+    quoteParams(batch),
     minIntervalMs,
   );
   for (const row of result.listQuotes) {
@@ -261,6 +317,11 @@ async function quoteBatch(batch: string[], minIntervalMs = 0) {
       );
     });
     if (!key || !(Number(q.LastTradedPrice) > 0)) continue;
+    if (
+      requireQuantity &&
+      !/^\d+$/.test(String(q.TotalTradedQuantity ?? "").trim())
+    )
+      continue;
     const timestamp = Number(q.LastUpdateTime);
     const updated = quoteTime(timestamp);
     out[key] = {
@@ -275,6 +336,11 @@ async function quoteBatch(batch: string[], minIntervalMs = 0) {
     };
   }
   return out;
+}
+
+export function memberQuotes(keys: string[]) {
+  if (!keys.length || keys.length > 50) throw Error("Invalid member batch");
+  return quoteBatch(keys, 1100, true);
 }
 
 // The Excel route caches each page as a unit. Fetch it in one XTS call.
@@ -371,14 +437,17 @@ export async function optionSnapshot(keys: string[]): Promise<Snapshot> {
 }
 
 // Read a few minute series at a time, sharing results across viewers.
-export async function optionHistory(keys: string[], signal: AbortSignal) {
-  const start = startDay(nowIST());
+export async function optionHistory(
+  keys: string[],
+  signal: AbortSignal,
+  start = startDay(nowIST()),
+) {
   const out: History = {};
   for (const key of new Set(keys)) {
     signal.throwIfAborted();
     out[key] = await cached(
-      "oi-minutes-" + key,
-      Math.min(90, start + day - nowIST()),
+      "minutes-v2-" + start + "-" + key,
+      start < startDay(nowIST()) ? 3600 : 30,
       async () => {
         const result = await broker(
           "instruments/ohlc",
@@ -404,6 +473,7 @@ export async function optionHistory(keys: string[], signal: AbortSignal) {
           result.dataReponse || result.dataResponse || "",
           start,
           start + day - 1,
+          true,
         );
       },
       true,
@@ -446,6 +516,7 @@ async function history(
   step: number | string,
   start: number,
   finish: number,
+  member = false,
 ) {
   const params: Params = {
     ...tradingKey(key),
@@ -453,11 +524,20 @@ async function history(
     startTime: stamp(start),
     endTime: stamp(finish),
   };
-  const result = await broker("instruments/ohlc", params);
+  const result = await broker("instruments/ohlc", params, member ? 1000 : 0);
   const raw: string = result.dataReponse || result.dataResponse || "";
   const bars = new Map<number, Bar>();
   for (const row of raw.split(",")) {
-    const [ts, open, high, low, close, volume] = row.split("|").map(Number);
+    const fields = row.split("|");
+    const [ts, open, high, low, close, volume] = fields.map(Number);
+    if (
+      member &&
+      (!/^\d+$/.test(fields[5]?.trim() ?? "") ||
+        ts % 60 ||
+        ts < start ||
+        ts > finish)
+    )
+      continue;
     if (!ts || !(low > 0) || !Number.isFinite(close) || !(high >= low))
       continue;
     let time = ts;
@@ -465,10 +545,32 @@ async function history(
       const origin = startDay(ts) + (commodity(segmentOf(key)) ? 32400 : 33300);
       time = origin + Math.floor((ts - origin) / step) * step;
     }
+    if (member && bars.has(time)) throw Error("Repeated member minute");
     bars.set(time, { time, open, high, low, close, volume: volume || 0 });
   }
   return [...bars.values()].sort((a, b) => a.time - b.time);
 }
+export async function memberMinutes(key: string, today: number) {
+  const bars = await history(key, 60, today, today + day - 1, true);
+  return bars.map(({ time, volume }): [number, number] => [time, volume]);
+}
+
+// Keep earlier sessions out of the chart's Today range. Reuse them across quote refreshes.
+export async function priorCandles(key: string, interval: Interval) {
+  const step = intervals[interval];
+  if (typeof step !== "number") return [];
+  const today = startDay(nowIST());
+  const days = Math.max(7, Math.ceil(((step * 600) / 22500) * 1.6));
+  return cached(
+    "prior-" + key + "-" + interval + "-" + today,
+    3600,
+    async () => {
+      const bars = await history(key, step, today - days * day, today - 1);
+      return bars.filter((b) => b.time < today).slice(-600);
+    },
+  );
+}
+
 export async function candles(key: string, interval: Interval) {
   const step = intervals[interval];
   const today = startDay(nowIST());

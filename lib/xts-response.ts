@@ -87,7 +87,9 @@ export async function xtsResult(response: Response, endpoint: string) {
     throw new XtsError(endpoint, status, "invalid-response");
   });
   if (!response.ok || data?.type === "error" || data?.result == null) {
-    const reason = String(data?.description ?? "");
+    const reason = [data?.description, data?.message, data?.error?.message]
+      .filter((v) => typeof v === "string")
+      .join(" ");
     const tokenError =
       /\b(?:invalid|expired) (?:access )?token\b|\btoken\b.{0,40}\b(?:expired|invalid)\b/i.test(
         reason,
@@ -96,7 +98,18 @@ export async function xtsResult(response: Response, endpoint: string) {
       /\b(?:invalid|expired) session\b|\bsession (?:has |is )?(?:expired|invalid|terminated)\b|\buser (?:is )?not logged in\b/i.test(
         reason,
       );
-    if (!login && (tokenError || sessionError)) return null;
+    const revoked =
+      /\b(?:session|(?:access )?token) (?:has been |is )?(?:revoked|terminated|no longer valid|not valid)\b/i.test(
+        reason,
+      );
+    // Eureka can return HTTP 400 for a missing server-side session even
+    // when the request supplied Authorization and indexlist still succeeds.
+    const missingSession =
+      status === 400 &&
+      data?.code === "e-session-0006" &&
+      /^token\s*\/\s*authorization not found$/i.test(reason.trim());
+    if (!login && (missingSession || tokenError || sessionError || revoked))
+      return null;
     throw new XtsError(
       endpoint,
       status,
@@ -105,4 +118,30 @@ export async function xtsResult(response: Response, endpoint: string) {
     );
   }
   return data.result;
+}
+
+// A generic rejection can also mean bad request parameters. Only an explicit
+// authentication failure on an independent data request permits renewal.
+export async function checkRejection(
+  error: unknown,
+  probe: () => Promise<boolean>,
+): Promise<null> {
+  if (
+    error instanceof XtsError &&
+    error.status === 400 &&
+    error.message === "rejected" &&
+    error.endpoint !== "instruments/indexlist" &&
+    !(await probe())
+  )
+    return null;
+  throw error;
+}
+
+export async function reuseOrLogin(
+  previous: string | undefined,
+  validate: (token: string) => Promise<boolean>,
+  login: () => Promise<string>,
+) {
+  if (previous && (await validate(previous))) return previous;
+  return login();
 }

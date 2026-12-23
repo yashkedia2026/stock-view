@@ -12,7 +12,12 @@ export type Expiry = {
   strikes: Strike[];
 };
 export type Snapshot = { interest: InterestMap; quotes: Record<string, Quote> };
-export type Minute = [time: number, price: number, oi: number | null];
+export type Minute = [
+  time: number,
+  price: number,
+  oi: number | null,
+  volume?: number,
+];
 export type History = Record<string, Minute[]>;
 export type Leg = { oi?: number; price?: number; change?: number };
 export type ChainRow = { strike: number; call: Leg; put: Leg; pcr?: number };
@@ -108,6 +113,7 @@ export function parseMinutes(
   raw: string,
   start: number,
   end: number,
+  withVolume = false,
 ): Minute[] {
   const points = new Map<number, Minute>();
   for (const line of raw.split(",")) {
@@ -124,10 +130,17 @@ export function parseMinutes(
       continue;
     const time = Math.floor(ts / 60) * 60;
     const oi = fields[6]?.trim();
+    const volume = fields[5]?.trim();
     points.set(time, [
       time,
       price,
       oi && /^\d+$/.test(oi) && Number.isSafeInteger(+oi) ? +oi : null,
+      ...(withVolume &&
+      volume &&
+      /^\d+$/.test(volume) &&
+      Number.isSafeInteger(+volume)
+        ? ([+volume] as [number])
+        : ([] as [])),
     ]);
   }
   return [...points.values()].sort((a, b) => a[0] - b[0]);
@@ -188,4 +201,87 @@ export function totals(rows: ChainRow[]) {
     puts,
     ratio: calls && puts != null ? puts / calls : undefined,
   };
+}
+
+/** Strike with the lowest expiry payoff from currently observed open interest. */
+export function maxPain(rows: ChainRow[]) {
+  const usable = rows.filter((r) => r.call.oi != null && r.put.oi != null);
+  if (!usable.length) return undefined;
+  let best: number | undefined,
+    minimum = Infinity;
+  for (const settle of usable.map((r) => r.strike)) {
+    const payout = usable.reduce(
+      (sum, r) =>
+        sum +
+        Math.max(settle - r.strike, 0) * r.call.oi! +
+        Math.max(r.strike - settle, 0) * r.put.oi!,
+      0,
+    );
+    if (payout < minimum) {
+      minimum = payout;
+      best = settle;
+    }
+  }
+  return best;
+}
+
+export type Greeks = {
+  delta: number;
+  gamma: number;
+  theta: number;
+  vega: number;
+};
+function normalDensity(x: number) {
+  return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+}
+function normalCdf(x: number) {
+  const sign = x < 0 ? -1 : 1,
+    z = Math.abs(x),
+    t = 1 / (1 + 0.2316419 * z);
+  const p =
+    1 -
+    normalDensity(z) *
+      t *
+      (0.31938153 +
+        t *
+          (-0.356563782 +
+            t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return sign < 0 ? 1 - p : p;
+}
+/** European Black-Scholes estimates per underlying unit. Theta is per calendar day. */
+export function estimateGreeks(
+  side: "call" | "put",
+  spot: number,
+  strike: number,
+  years: number,
+  ratePercent: number,
+  volatilityPercent: number,
+): Greeks | undefined {
+  const sigma = volatilityPercent / 100,
+    rate = ratePercent / 100;
+  if (
+    ![spot, strike, years, sigma, rate].every(Number.isFinite) ||
+    spot <= 0 ||
+    strike <= 0 ||
+    years <= 0 ||
+    sigma <= 0
+  )
+    return;
+  const rootT = Math.sqrt(years),
+    d1 =
+      (Math.log(spot / strike) + (rate + (sigma * sigma) / 2) * years) /
+      (sigma * rootT),
+    d2 = d1 - sigma * rootT;
+  const density = normalDensity(d1),
+    discount = Math.exp(-rate * years);
+  const delta = side === "call" ? normalCdf(d1) : normalCdf(d1) - 1;
+  const gamma = density / (spot * sigma * rootT);
+  const vega = (spot * density * rootT) / 100;
+  const thetaAnnual =
+    side === "call"
+      ? -(spot * density * sigma) / (2 * rootT) -
+        rate * strike * discount * normalCdf(d2)
+      : -(spot * density * sigma) / (2 * rootT) +
+        rate * strike * discount * normalCdf(-d2);
+  return { delta, gamma, theta: thetaAnnual / 365, vega };
 }
