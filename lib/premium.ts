@@ -1,10 +1,9 @@
-import type { Expiry, History, Minute } from "./option-chain";
+import type { Expiry, History, Minute, Strike } from "./option-chain";
 export type Pair = {
   expiry: string;
   call: number;
   put: number;
   follow: boolean;
-  syntheticATM?: boolean;
 };
 export type Layout = Pair & {
   instrumentKey?: string;
@@ -26,17 +25,79 @@ export function parsePremiumInterval(
   return premiumIntervals.find((interval) => Number(value) === interval);
 }
 export function eligible(chain: Expiry) {
-  return chain.strikes.filter((s) => s.CE && s.PE);
+  return chain.strikes.filter(
+    (s): s is Strike & { CE: string; PE: string } =>
+      !!s.CE && !!s.PE && s.CE !== s.PE,
+  );
 }
-export function atm(chain: Expiry, spot: number) {
-  return eligible(chain).reduce<(typeof chain.strikes)[number] | undefined>(
+export function atm(chain: Expiry, price?: number) {
+  if (!price || !Number.isFinite(price) || price <= 0) return;
+  return eligible(chain).reduce<
+    ReturnType<typeof eligible>[number] | undefined
+  >(
     (best, s) =>
-      !best || Math.abs(s.strike - spot) < Math.abs(best.strike - spot)
+      !best || Math.abs(s.strike - price) < Math.abs(best.strike - price)
         ? s
         : best,
     undefined,
   );
 }
+// The underlying locates a liquid seed pair. Only its parity price selects ATM.
+// Never feed the selected strike back into the calculation.
+export function syntheticFuture(strike: number, ce?: number, pe?: number) {
+  if (!ce || !pe || ce <= 0 || pe <= 0) return;
+  const price = strike + ce - pe;
+  return Number.isFinite(price) && price > 0 ? price : undefined;
+}
+
+export function quotedFuture(
+  seed: ReturnType<typeof atm>,
+  quotes: Prices,
+  now?: number,
+  maxSkew = 6,
+) {
+  if (!seed) return;
+  const c = quotes[seed.CE],
+    p = quotes[seed.PE];
+  if (
+    !c?.updated ||
+    !p?.updated ||
+    Math.floor(c.updated / 86400) !== Math.floor(p.updated / 86400) ||
+    Math.abs(c.updated - p.updated) > maxSkew ||
+    (now != null && (!freshQuote(c, now) || !freshQuote(p, now)))
+  )
+    return;
+  return syntheticFuture(seed.strike, c.price, p.price);
+}
+
+export function syntheticMinutes(chain: Expiry, data: History) {
+  const byId = new Map<string, Map<number, number>>();
+  function price(id: string, time: number) {
+    if (!byId.has(id)) {
+      byId.set(
+        id,
+        new Map(
+          (data[id] ?? []).filter((m) => m[3] !== 0).map((m) => [m[0], m[1]]),
+        ),
+      );
+    }
+    return byId.get(id)?.get(time);
+  }
+  const prices = new Map<number, number>();
+  for (const [time, reference] of data[chain.spot ?? chain.future ?? ""] ??
+    []) {
+    const seed = atm(chain, reference);
+    if (!seed) continue;
+    const future = syntheticFuture(
+      seed.strike,
+      price(seed.CE, time),
+      price(seed.PE, time),
+    );
+    if (future != null) prices.set(time, future);
+  }
+  return prices;
+}
+
 function index(series: Minute[] = []) {
   let volume = 0,
     value = 0;
@@ -58,6 +119,7 @@ export function join(chain: Expiry, pair: Pair, data: History, vix?: string) {
   const byId = Object.fromEntries(
     Object.entries(data).map(([key, series]) => [key, index(series)]),
   );
+  const references = syntheticMinutes(chain, data);
   const strikes = new Map(chain.strikes.map((s) => [s.strike, s]));
   let previous:
     { time: number; call: number; put: number; oi: number } | undefined;
@@ -68,18 +130,8 @@ export function join(chain: Expiry, pair: Pair, data: History, vix?: string) {
     .sort((a, b) => a - b)
     .flatMap((time) => {
       const spot = byId[chain.spot ?? ""]?.get(time)?.price;
-      const reference = chain.spot
-        ? spot
-        : byId[chain.future ?? ""]?.get(time)?.price;
-      let moving = pair.follow && reference ? atm(chain, reference) : undefined;
-      if (pair.follow && pair.syntheticATM && moving) {
-        const c = byId[moving.CE!]?.get(time),
-          p = byId[moving.PE!]?.get(time);
-        moving =
-          c && p && c.size !== 0 && p.size !== 0
-            ? atm(chain, moving.strike + c.price - p.price)
-            : undefined;
-      }
+      const atmReference = references.get(time);
+      const moving = pair.follow ? atm(chain, atmReference) : undefined;
       const c = pair.follow ? moving : strikes.get(pair.call),
         p = pair.follow ? moving : strikes.get(pair.put);
       if (!c?.CE || !p?.PE) return [];
@@ -117,8 +169,11 @@ export function join(chain: Expiry, pair: Pair, data: History, vix?: string) {
           oiChange,
           vwap:
             ce.vwap != null && pe.vwap != null ? ce.vwap + pe.vwap : undefined,
+          atmReference,
           synthetic:
-            c.strike === p.strike ? c.strike + ce.price - pe.price : undefined,
+            c.strike === p.strike
+              ? syntheticFuture(c.strike, ce.price, pe.price)
+              : undefined,
           difference: ce.price - pe.price,
           future: byId[chain.future ?? ""]?.get(time)?.price,
           vix: byId[vix ?? ""]?.get(time)?.price,
@@ -188,11 +243,10 @@ export function movement(rows: Sample[], minutes: number) {
 // replaced with the midpoint of an exchange's full strike directory.
 export function fixedATM(
   chain: Expiry,
-  price: number | undefined,
+  syntheticPrice: number | undefined,
   symbol: string,
 ): Layout | undefined {
-  if (!price || !Number.isFinite(price) || price <= 0) return;
-  const strike = atm(chain, price)?.strike;
+  const strike = atm(chain, syntheticPrice)?.strike;
   if (!strike) return;
   return {
     symbol,
@@ -259,8 +313,11 @@ export function liveMatch(
       pe: leg(pe.price),
       spot: chain.spot ? price : undefined,
       future: chain.spot ? undefined : price,
+      atmReference: quotedFuture(atm(chain, price), quotes, now),
       synthetic:
-        pair.call === pair.put ? pair.call + ce.price - pe.price : undefined,
+        pair.call === pair.put
+          ? syntheticFuture(pair.call, ce.price, pe.price)
+          : undefined,
       premium: Number((ce.price + pe.price).toFixed(8)),
       difference: ce.price - pe.price,
       oi: undefined,

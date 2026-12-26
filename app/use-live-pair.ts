@@ -6,6 +6,7 @@ import {
   atm,
   liveMatch,
   freshQuote,
+  quotedFuture,
   type Layout,
   type Sample,
 } from "../lib/premium";
@@ -16,7 +17,6 @@ type Feed = {
   quotes: Record<string, Quote>;
   keys: string[];
   issue?: string;
-  syntheticStrike?: number;
 };
 export function useLivePair(
   chain: Expiry,
@@ -24,14 +24,13 @@ export function useLivePair(
   segment: Segment,
   enabled: boolean,
 ) {
-  const { call, put, follow, syntheticATM, instrumentKey } = layout;
+  const { call, put, follow, instrumentKey } = layout;
   const key = JSON.stringify([
     instrumentKey,
     chain.date,
     call,
     put,
     follow,
-    syntheticATM,
     enabled,
   ]);
   const [feed, set] = useState<Feed>();
@@ -84,46 +83,44 @@ export function useLivePair(
           reference = ref ? quotes[ref] : undefined;
         if (!tradingHours(segment, now)) return;
         let chosen = call;
-        let syntheticStrike: number | undefined;
         if (follow) {
           if (!freshQuote(reference, now))
             return publish({ issue: "Reference delayed", quotes, keys });
-          const spot = atm(chain, reference!.price)?.strike;
-          if (spot == null) return publish({ issue: "ATM unavailable" });
-          const shifted = target !== spot;
-          target = spot;
-          if (shifted) return publish({ issue: "Updating ATM", quotes, keys });
-          chosen = spot;
-          if (syntheticATM) {
-            // Resolve synthetic ATM from the spot pair, never recursively from the last synthetic pair.
-            const seed = liveMatch(
-              chain,
-              { expiry: chain.date, call: spot, put: spot, follow: false },
+          async function fetchMissing(ids: string[]) {
+            const missing = ids.filter((id) => !quotes[id]);
+            if (!missing.length) return;
+            Object.assign(
               quotes,
-              now,
+              await market<Record<string, Quote>>(
+                "live-quotes",
+                { ids: missing.join(",") },
+                signal,
+              ),
             );
-            if (!seed.sample)
-              return publish({ issue: seed.issue, quotes, keys });
-            chosen = atm(chain, seed.sample.synthetic!)!.strike;
-            syntheticStrike = chosen;
-            if (chosen !== spot) {
-              const extra = ids(chosen, chosen).filter(
-                (k) => !keys.includes(k),
-              );
-              Object.assign(
-                quotes,
-                await market<Record<string, Quote>>(
-                  "live-quotes",
-                  { ids: extra.join(",") },
-                  signal,
-                ),
-              );
-              if (signal.aborted) return;
-              if (!keys.every((k) => freshQuote(quotes[k], nowIST())))
-                return publish({ issue: "Reference delayed" });
-              keys = ids(chosen, chosen);
-            }
+            signal.throwIfAborted();
           }
+          const seed = atm(chain, reference!.price);
+          if (!seed) return publish({ issue: "ATM unavailable", quotes, keys });
+          if (target !== seed.strike) {
+            target = seed.strike;
+            await fetchMissing([seed.CE, seed.PE]);
+          }
+          const strike = atm(chain, quotedFuture(seed, quotes, nowIST()));
+          if (!strike)
+            return publish({
+              issue: "Synthetic future unavailable",
+              quotes,
+              keys,
+            });
+          chosen = strike.strike;
+          keys = ids(chosen, chosen);
+          if (chosen !== seed.strike)
+            await fetchMissing([strike.CE, strike.PE]);
+          if (
+            !freshQuote(reference, nowIST()) ||
+            !quotedFuture(seed, quotes, nowIST())
+          )
+            return publish({ issue: "Reference delayed", quotes, keys });
         }
         failures = 0;
         const previous = state.samples.at(-1);
@@ -169,7 +166,6 @@ export function useLivePair(
           quotes,
           keys,
           issue: undefined,
-          syntheticStrike,
         });
       } catch (error) {
         if (request !== controller) return;
@@ -205,6 +201,6 @@ export function useLivePair(
       request?.abort();
       request = undefined;
     };
-  }, [chain, key, call, put, follow, syntheticATM, segment, enabled]);
+  }, [chain, key, call, put, follow, segment, enabled]);
   return enabled && feed?.key === key ? feed : undefined;
 }

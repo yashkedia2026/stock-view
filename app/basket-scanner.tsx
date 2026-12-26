@@ -30,6 +30,7 @@ import {
   type Basket,
   type Perspective,
 } from "../lib/trading-workspace";
+import { loadSynthetic } from "./atm-reference";
 import { Finder } from "./ui";
 
 type Reading = {
@@ -99,8 +100,10 @@ async function read(
       (tradingHours(instrument.segment) && nowIST() - q.updated > 150)
     )
       return { instrument, rows: [], error: "Waiting for reference" };
-    const layout = fixedATM(chain, q.price, instrument.symbol);
-    if (!layout) return { instrument, rows: [], error: "No ATM reference" };
+    const synthetic = await loadSynthetic(chain, q, instrument.segment, signal);
+    const layout = fixedATM(chain, synthetic, instrument.symbol);
+    if (!layout)
+      return { instrument, rows: [], error: "Synthetic future unavailable" };
     selected = { chain, layout: { ...layout, instrumentKey: key } };
     signal.throwIfAborted();
     bound.set(key, selected);
@@ -278,8 +281,8 @@ export default function BasketScanner({
     <section className="basket-scanner" aria-label="Basket scanner">
       <header>
         <div>
-          <small>OPTIONS · MATCHED MINUTES</small>
           <h1>Spike scanner</h1>
+          <p>Track changes in paired call and put premiums.</p>
         </div>
         <button
           onClick={() => {
@@ -381,136 +384,155 @@ export default function BasketScanner({
         </div>
       ) : (
         <>
-          <div className="basket-tools">
-            <select
-              aria-label="Active basket"
-              value={basket.id}
-              onChange={(e) => {
-                reset();
-                select(e.target.value);
-              }}
-            >
-              {baskets.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.items.length})
-                </option>
-              ))}
-            </select>
-            <button
-              aria-label="Edit basket"
-              onClick={() => {
-                run(false);
-                edit(basket);
-              }}
-            >
-              <Pencil />
-            </button>
-            <button
-              className="primary"
-              onClick={() => {
-                tick(nowIST());
-                run(!running);
-              }}
-            >
-              {running ? (
-                <>
-                  <Pause />
-                  Pause
-                </>
-              ) : (
-                <>
-                  <Play />
-                  Start scan
-                </>
-              )}
-            </button>
-            <button onClick={reset}>Reset strikes</button>
-          </div>
-          <div className="basket-tools">
-            <label>
-              Direction
+          <div className="scan-config">
+            <div className="basket-tools basket-picker">
               <select
-                value={direction}
+                aria-label="Active basket"
+                value={basket.id}
                 onChange={(e) => {
-                  setDirection(e.target.value);
-                  setHits([]);
+                  reset();
+                  select(e.target.value);
                 }}
               >
-                {["Both", "Expansion", "Contraction"].map((d) => (
-                  <option key={d}>{d}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Minimum move
-              <input
-                type="number"
-                min="0"
-                step="any"
-                value={threshold}
-                onChange={(e) => {
-                  setThreshold(Math.max(0, +e.target.value));
-                  setHits([]);
-                }}
-              />
-            </label>
-            <label>
-              Unit
-              <select
-                value={unit}
-                onChange={(e) => {
-                  setUnit(e.target.value);
-                  setHits([]);
-                }}
-              >
-                <option>%</option>
-                <option>pts</option>
-              </select>
-            </label>
-            <label>
-              Window
-              <select
-                value={custom ? "custom" : minutes}
-                onChange={(e) => {
-                  setCustom(e.target.value === "custom");
-                  if (e.target.value !== "custom") setMinutes(+e.target.value);
-                  setHits([]);
-                }}
-              >
-                {[1, 3, 5, 15, 30].map((n) => (
-                  <option key={n} value={n}>
-                    {n}m
+                {baskets.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.items.length})
                   </option>
                 ))}
-                <option value="custom">Custom</option>
               </select>
-            </label>
-            {custom && (
+              <button
+                aria-label="Edit basket"
+                onClick={() => {
+                  run(false);
+                  edit(basket);
+                }}
+              >
+                <Pencil />
+              </button>
+              <span
+                className="scan-progress"
+                role="status"
+                data-running={running}
+              >
+                {running ? progress || "Starting…" : "Paused"}
+              </span>
+              <button
+                className="primary"
+                onClick={() => {
+                  tick(nowIST());
+                  run(!running);
+                }}
+              >
+                {running ? (
+                  <>
+                    <Pause />
+                    Pause
+                  </>
+                ) : (
+                  <>
+                    <Play />
+                    Start scan
+                  </>
+                )}
+              </button>
+              <button onClick={reset}>Reset strikes</button>
+            </div>
+            <div className="basket-tools scan-filters">
               <label>
-                Minutes
+                Direction
+                <select
+                  value={direction}
+                  onChange={(e) => {
+                    setDirection(e.target.value);
+                    setHits([]);
+                  }}
+                >
+                  {["Both", "Expansion", "Contraction"].map((d) => (
+                    <option key={d}>{d}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Minimum move
                 <input
                   type="number"
-                  min={1}
-                  max={1440}
-                  value={minutes}
+                  min="0"
+                  step="any"
+                  value={threshold}
                   onChange={(e) => {
-                    setMinutes(
-                      Math.max(1, Math.min(1440, Math.floor(+e.target.value))),
-                    );
+                    setThreshold(Math.max(0, +e.target.value));
                     setHits([]);
                   }}
                 />
               </label>
-            )}
-            <button aria-pressed={alerts} onClick={() => arm(!alerts)}>
-              {alerts ? "Alerts on" : "Alerts off"}
-            </button>
+              <label>
+                Unit
+                <select
+                  value={unit}
+                  onChange={(e) => {
+                    setUnit(e.target.value);
+                    setHits([]);
+                  }}
+                >
+                  <option>%</option>
+                  <option>pts</option>
+                </select>
+              </label>
+              <label>
+                Window
+                <select
+                  value={custom ? "custom" : minutes}
+                  onChange={(e) => {
+                    setCustom(e.target.value === "custom");
+                    if (e.target.value !== "custom")
+                      setMinutes(+e.target.value);
+                    setHits([]);
+                  }}
+                >
+                  {[1, 3, 5, 15, 30].map((n) => (
+                    <option key={n} value={n}>
+                      {n}m
+                    </option>
+                  ))}
+                  <option value="custom">Custom</option>
+                </select>
+              </label>
+              {custom && (
+                <label>
+                  Minutes
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={minutes}
+                    onChange={(e) => {
+                      setMinutes(
+                        Math.max(
+                          1,
+                          Math.min(1440, Math.floor(+e.target.value)),
+                        ),
+                      );
+                      setHits([]);
+                    }}
+                  />
+                </label>
+              )}
+              <button aria-pressed={alerts} onClick={() => arm(!alerts)}>
+                {alerts ? "Alerts on" : "Alerts off"}
+              </button>
+            </div>
+            <p>
+              The first scan locks synthetic ATM for the nearest expiry. Checks
+              run every minute while this tab is visible during the session.
+            </p>
           </div>
-          <p role="status">
-            {running ? progress : "Paused"} · Foreground only · ATM locked at
-            first scan for nearest expiry. Checks every minute during session.
-          </p>
           <div className="scan-list">
+            <div className="scan-columns">
+              <span>Instrument</span>
+              <span>Locked strike</span>
+              <span>Premium</span>
+              <span>{minutes}m move</span>
+            </div>
             {basket.items.map((i) => {
               const reading = readings[i.key],
                 latest = reading?.rows.at(-1),
@@ -519,13 +541,14 @@ export default function BasketScanner({
                 <div key={i.key}>
                   <div>
                     <b>{i.symbol}</b>
+                    <small>{exchangeOf(i.segment)}</small>
+                  </div>
+                  <div>
+                    {reading?.layout
+                      ? reading.layout.call.toLocaleString("en-IN")
+                      : "—"}
                     <small>
-                      {exchangeOf(i.segment)} ·{" "}
-                      {reading?.layout
-                        ? shortDate(reading.layout.expiry) +
-                          " · " +
-                          reading.layout.call
-                        : "ATM"}
+                      {reading?.layout && shortDate(reading.layout.expiry)}
                     </small>
                   </div>
                   <div>
@@ -550,10 +573,15 @@ export default function BasketScanner({
           </div>
           <h2>Moves · {hits.length}</h2>
           {!hits.length && (
-            <p>
-              Matching moves appear here. Select one to replay the exact pair
-              and minute.
-            </p>
+            <div className="scan-empty-moves">
+              <Radar size={22} />
+              <p>
+                {running
+                  ? "No matches yet."
+                  : "Start the scan to look for moves."}{" "}
+                Select a match to replay that minute.
+              </p>
+            </div>
           )}
           {hits.map((h) => (
             <button
@@ -563,7 +591,8 @@ export default function BasketScanner({
             >
               <div>
                 <b>
-                  {h.instrument.symbol} · {h.layout.call}
+                  {h.instrument.symbol} ·{" "}
+                  {h.layout.call.toLocaleString("en-IN")}
                 </b>
                 <small>
                   {shortDate(h.layout.expiry)} · {clockLabel(h.move.end.time)}{" "}

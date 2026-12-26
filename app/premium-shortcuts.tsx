@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Plus, Star, Zap } from "lucide-react";
 import { market } from "../lib/account";
-import { atm, eligible } from "../lib/premium";
+import { atm, eligible, quotedFuture } from "../lib/premium";
 import type { Expiry } from "../lib/option-chain";
 import {
   derivativesFor,
@@ -189,12 +189,32 @@ export function PremiumShortcuts({
           },
           signal,
         );
-        const pairs = chains.flatMap(({ item, chain, reference }) => {
+        const seeds = chains.flatMap(({ item, chain, reference }) => {
           const spot = references[reference];
-          const strike = current(spot, day, nowIST())
+          const seed = current(spot, day, nowIST())
             ? atm(chain, spot.price)
             : undefined;
-          return strike?.CE && strike.PE
+          return seed ? [{ item, chain, seed }] : [];
+        });
+        if (!seeds.length || document.hidden || signal.aborted) return;
+        const quotes = await market<Record<string, Quote>>(
+          "quotes",
+          {
+            ids: [
+              ...new Set(seeds.flatMap(({ seed }) => [seed.CE, seed.PE])),
+            ].join(","),
+          },
+          signal,
+        );
+        const pairs = seeds.flatMap(({ item, chain, seed }) => {
+          const readTime = nowIST();
+          if (
+            !current(quotes[seed.CE], day, readTime) ||
+            !current(quotes[seed.PE], day, readTime)
+          )
+            return [];
+          const strike = atm(chain, quotedFuture(seed, quotes, undefined, 30));
+          return strike
             ? [
                 {
                   item,
@@ -207,15 +227,18 @@ export function PremiumShortcuts({
             : [];
         });
         if (!pairs.length || document.hidden || signal.aborted) return;
-        const quotes = await market<Record<string, Quote>>(
-          "quotes",
-          {
-            ids: [
-              ...new Set(pairs.flatMap((pair) => [pair.call, pair.put])),
-            ].join(","),
-          },
-          signal,
-        );
+        const missing = [
+          ...new Set(pairs.flatMap((pair) => [pair.call, pair.put])),
+        ].filter((id) => !quotes[id]);
+        if (missing.length)
+          Object.assign(
+            quotes,
+            await market<Record<string, Quote>>(
+              "quotes",
+              { ids: missing.join(",") },
+              signal,
+            ),
+          );
         if (signal.aborted) return;
         const readTime = nowIST();
         setTime(readTime);
@@ -332,7 +355,7 @@ export function PremiumShortcuts({
                     aria-pressed={selected}
                     title={
                       reading && !selected
-                        ? "ATM " +
+                        ? "Synthetic ATM " +
                           reading.strike +
                           " · " +
                           clockLabel(reading.time) +

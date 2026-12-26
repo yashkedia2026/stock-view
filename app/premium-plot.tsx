@@ -48,7 +48,7 @@ export const overlays = {
   oiChange: "1m OI change · qty",
   vwap: "CE + PE VWAP",
   difference: "CE − PE",
-  synthetic: "Synthetic future",
+  synthetic: "Pair synthetic future",
   future: "Traded future",
   vix: "India VIX",
   ceVolume: "CE volume",

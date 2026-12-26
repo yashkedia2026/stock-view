@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
   preferences,
@@ -338,7 +338,16 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).has("symbol");
   const [pairsTab, showPairs] = useState(false);
-  const pairs = state.savedPairs ?? [];
+  // Older workspaces could save both spot and synthetic tracking for one expiry.
+  const pairs = useMemo(() => {
+    const seen = new Set<string>();
+    return (state.savedPairs ?? []).filter(({ instrument, layout }) => {
+      const id = pairId(instrument.key, layout);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [state.savedPairs]);
   const perspective = state.perspective ?? "standard";
   const currentPair =
     pair?.symbol === active.symbol &&
@@ -1666,9 +1675,7 @@ function WorkspaceView({ app, state }: { app: Controller; state: Workspace }) {
                       <b>
                         {i.symbol} ·{" "}
                         {l.follow
-                          ? l.syntheticATM
-                            ? "Synthetic ATM"
-                            : "Follow ATM"
+                          ? "Synthetic ATM"
                           : l.call === l.put
                             ? l.call.toLocaleString("en-IN")
                             : l.call + " CE / " + l.put + " PE"}

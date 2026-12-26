@@ -8,6 +8,7 @@ import {
   money,
   nowIST,
   startDay,
+  tradingHours,
   type Instrument,
   type Quote,
 } from "../lib/market";
@@ -16,11 +17,16 @@ import {
   maxPain,
   estimateGreeks,
   minuteAt,
-  nearest,
+  type Snapshot,
   totals,
   type Expiry,
   type History,
 } from "../lib/option-chain";
+import {
+  atm as nearestPair,
+  quotedFuture,
+  syntheticFuture,
+} from "../lib/premium";
 import { useChain, useReference } from "./use-chain";
 import { InterestPlot } from "./oi-plot";
 import {
@@ -256,14 +262,7 @@ function ExpiryView({
   const [showTimeline, setShowTimeline] = useState(false);
   const [showBuildup, setShowBuildup] = useState(false);
   const [period, setPeriod] = useState(0);
-  const [selection, setSelection] = useState<
-    | {
-        time: number;
-        price?: number;
-      }
-    | undefined
-  >(() => (initialTime == null ? undefined : { time: initialTime }));
-  const replay = selection?.time;
+  const [replay, setReplay] = useState(initialTime);
   const [showPCR, setShowPCR] = useState(false);
   const [showMaxPain, setShowMaxPain] = useState(false);
   const [showGreeks, setShowGreeks] = useState(false);
@@ -290,39 +289,61 @@ function ExpiryView({
       ? "Ref. future " + dateLabel(chain.futureExpiry)
       : "Future";
   const { strikes } = chain;
-  const centerPrice = selection?.price ?? refPrice;
-  const center = centerPrice
-    ? nearest(strikes, centerPrice)
-    : Math.floor(strikes.length / 2);
-  const ranged = range
-    ? strikes.slice(Math.max(0, center - range), center + range + 1)
-    : strikes;
-  const selected = ranged.filter(
-    (s) =>
-      (!lowerStrike || s.strike >= +lowerStrike) &&
-      (!upperStrike || s.strike <= +upperStrike),
-  );
-  // Load central strikes first even when the entire expiry is requested.
-  const ids =
-    !refPrice && range
-      ? ""
-      : [...selected]
-          .sort(
-            (a, b) =>
-              Math.abs(a.strike - strikes[center].strike) -
-              Math.abs(b.strike - strikes[center].strike),
-          )
-          .flatMap((s) => [s.CE, s.PE])
-          .filter(Boolean)
-          .concat(chain.future ?? "")
-          .filter(Boolean)
-          .join(",");
+  function selectContracts(snapshot: Snapshot, history: History) {
+    const marker =
+      replay == null ? refPrice : minuteAt(history[refKey], replay)?.[1];
+    const seed = nearestPair(chain, marker);
+    let synthetic: number | undefined;
+    if (seed && replay != null) {
+      const c = minuteAt(history[seed.CE], replay);
+      const p = minuteAt(history[seed.PE], replay);
+      if (c?.[3] !== 0 && p?.[3] !== 0)
+        synthetic = syntheticFuture(seed.strike, c?.[1], p?.[1]);
+    } else if (seed) {
+      const now = nowIST();
+      const c = snapshot.quotes[seed.CE],
+        p = snapshot.quotes[seed.PE];
+      if (
+        !tradingHours(active.segment, now) ||
+        (c &&
+          p &&
+          now - Math.min(c.updated, p.updated) <= 90 &&
+          Math.max(c.updated, p.updated) <= now + 2)
+      )
+        synthetic = quotedFuture(seed, snapshot.quotes, undefined, 30);
+    }
+    const target = nearestPair(chain, synthetic);
+    const center = target ? strikes.indexOf(target) : -1;
+    const ranged = !range
+      ? strikes
+      : center < 0
+        ? []
+        : strikes.slice(Math.max(0, center - range), center + range + 1);
+    const selected = ranged.filter(
+      (s) =>
+        (!lowerStrike || s.strike >= +lowerStrike) &&
+        (!upperStrike || s.strike <= +upperStrike),
+    );
+    // Fetch the seed even if it falls outside the synthetic range or custom bounds.
+    const pivot = target?.strike ?? marker ?? 0;
+    const keys = [...selected]
+      .sort((a, b) => Math.abs(a.strike - pivot) - Math.abs(b.strike - pivot))
+      .flatMap((s) => [s.CE, s.PE]);
+    const initial = seed ?? nearestPair(chain, refPrice);
+    const ids = [
+      ...new Set(
+        [initial?.CE, initial?.PE, ...keys, chain.future].filter(Boolean),
+      ),
+    ].join(",");
+    return { ids, selected, marker, synthetic, atm: target?.strike };
+  }
   const feed = useChain(
-    ids,
+    selectContracts,
     refKey,
     active.segment,
     refKey === active.key ? quote : refs.prices?.[refKey],
   );
+  const { selected, marker, synthetic, atm } = feed.selection;
   const now = nowIST(),
     day = startDay(now);
   const start = day + (inLots ? 32400 : 33300);
@@ -358,9 +379,6 @@ function ExpiryView({
       : period / 60 + " hr"
     : "Full day";
   const rangeLabel = range ? "ATM ±" + range : "All strikes";
-  const marker =
-    replay == null ? refPrice : minuteAt(feed.history[refKey], replay)?.[1];
-  const atm = marker ? strikes[nearest(strikes, marker)].strike : undefined;
   const updated = Math.max(
     0,
     ...selected.flatMap((s) =>
@@ -613,11 +631,13 @@ function ExpiryView({
                 Future ({index ? "pts" : "₹"}) <b>{money(future)}</b>
               </span>
             )}
-            {atm != null && (
-              <span className="oi-atm">
-                ATM <b>{atm.toLocaleString("en-IN")}</b>
-              </span>
-            )}
+            <span>
+              Synthetic future{" "}
+              <b>{synthetic == null ? "—" : money(synthetic)}</b>
+            </span>
+            <span className="oi-atm">
+              ATM <b>{atm?.toLocaleString("en-IN") ?? "—"}</b>
+            </span>
             {showMaxPain && (
               <span title="Expiry payoff minimum from current OI across all strikes. Assumes equal contract multipliers.">
                 Max pain{" "}
@@ -707,7 +727,20 @@ function ExpiryView({
               ))}
             </div>
           </div>
-          {missing && replay == null ? (
+          {range && atm == null ? (
+            <div className="empty oi-empty" role="status">
+              {feed.loading && !feed.failed
+                ? "Finding synthetic ATM…"
+                : "Synthetic future unavailable for this selection."}
+              <button className="link" onClick={() => setRange(0)}>
+                Show all strikes
+              </button>
+            </div>
+          ) : !rows.length ? (
+            <div className="empty oi-empty">
+              No strikes within these bounds.
+            </div>
+          ) : missing && replay == null ? (
             <div className="empty oi-empty" role="status">
               <ChartColumn />
               {feed.failed
@@ -723,7 +756,7 @@ function ExpiryView({
                 expiry: chain.date,
                 selectedTime: replay,
                 onPair,
-                marker,
+                marker: synthetic,
                 atm,
                 showPCR,
                 display,
@@ -846,14 +879,7 @@ function ExpiryView({
               onChange={(e) => {
                 const time = +e.target.value;
                 onContext?.(chain.date, time === latest ? undefined : time);
-                setSelection(
-                  time === latest
-                    ? undefined
-                    : {
-                        time,
-                        price: minuteAt(feed.history[refKey], time)?.[1],
-                      },
-                );
+                setReplay(time === latest ? undefined : time);
               }}
             />
             <span>
@@ -871,7 +897,7 @@ function ExpiryView({
             <button
               disabled={replay == null}
               onClick={() => {
-                setSelection(undefined);
+                setReplay(undefined);
                 onContext?.(chain.date);
               }}
             >

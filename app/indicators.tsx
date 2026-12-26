@@ -121,7 +121,13 @@ export function Indicators({
           }}
         />
       ) : (
-        <div className="study-browser">
+        <div
+          className="study-browser"
+          data-compact={
+            view === "On chart" ||
+            (view === "Favourites" && favourites.length === 0)
+          }
+        >
           <div className="study-tabs">
             {["Library", "On chart", "Favourites", "Templates"].map((tab) => (
               <button

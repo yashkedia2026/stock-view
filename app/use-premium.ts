@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { market } from "../lib/account";
-import { atm, join, type Layout, type Sample } from "../lib/premium";
+import {
+  atm,
+  join,
+  syntheticMinutes,
+  type Layout,
+  type Sample,
+} from "../lib/premium";
 import type { History, Expiry } from "../lib/option-chain";
 import { nowIST, tradingHours, type Segment } from "../lib/market";
 const noRows: Sample[] = [];
@@ -14,10 +20,10 @@ export function usePremium(
   segment: Segment,
   vix?: string,
 ) {
-  const { call, put, follow, syntheticATM } = layout;
+  const { call, put, follow } = layout;
   const studies = (layout.studies ?? layout.overlay).split(",");
   const future =
-    chain && (studies.includes("future") || (follow && !chain.spot))
+    chain && (studies.includes("future") || !chain.spot)
       ? chain.future
       : undefined;
   const vixId = studies.includes("vix") ? vix : undefined;
@@ -30,7 +36,6 @@ export function usePremium(
     call,
     put,
     follow,
-    syntheticATM,
     future,
     vixId,
   ]);
@@ -78,26 +83,19 @@ export function usePremium(
             ),
           );
           await fetchSeries([...strikes].flatMap((s) => [s?.CE, s?.PE]));
-          if (syntheticATM) {
-            const reference = join(
-              expiry,
-              { expiry: expiry.date, call, put, follow: true },
-              data,
-            );
-            await fetchSeries(
-              reference.flatMap((r) => {
-                const strike = atm(expiry, r.synthetic!);
-                return [strike?.CE, strike?.PE];
-              }),
-            );
-          }
+          const targets = new Set(
+            [...syntheticMinutes(expiry, data).values()].map((price) =>
+              atm(expiry, price),
+            ),
+          );
+          await fetchSeries([...targets].flatMap((s) => [s?.CE, s?.PE]));
         } else await fetchSeries([c?.CE, p?.PE, ...extras]);
         if (!signal.aborted && !document.hidden)
           set({
             key,
             rows: join(
               expiry,
-              { expiry: expiry.date, call, put, follow, syntheticATM },
+              { expiry: expiry.date, call, put, follow },
               data,
               vixId,
             ).filter((r) => r.time + 60 <= nowIST()),
@@ -123,19 +121,7 @@ export function usePremium(
       clearInterval(timer);
       document.removeEventListener("visibilitychange", load);
     };
-  }, [
-    chain,
-    key,
-    date,
-    segment,
-    vixId,
-    call,
-    put,
-    follow,
-    syntheticATM,
-    future,
-    attempt,
-  ]);
+  }, [chain, key, date, segment, vixId, call, put, follow, future, attempt]);
   return {
     rows: state?.key === key ? state.rows : noRows,
     loading: chain !== undefined && state?.key !== key,

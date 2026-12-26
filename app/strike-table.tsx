@@ -36,9 +36,7 @@ type Props = {
   visible: boolean;
   live: boolean;
   atm?: number;
-  spotATM?: number;
-  syntheticATM?: number;
-  referenceLabel?: string;
+  synthetic?: number;
   selected?: number;
   fixed?: boolean;
   activeKeys?: readonly string[];
@@ -104,9 +102,7 @@ export function StrikeTable({
   visible,
   live,
   atm,
-  spotATM,
-  syntheticATM,
-  referenceLabel = "Spot",
+  synthetic,
   selected,
   fixed = true,
   activeKeys,
@@ -305,7 +301,7 @@ export function StrikeTable({
       </header>
       <div className={styles.context} id={detailId}>
         <span>
-          <strong>{referenceLabel} ATM</strong> {fmtStrike(atm)}
+          <strong>Synthetic ATM</strong> {fmtStrike(atm)}
         </span>
         <span>
           <strong>Selected</strong> {fmtStrike(selected)}{" "}
@@ -316,15 +312,9 @@ export function StrikeTable({
         <details>
           <summary>Strike details</summary>
           <dl>
-            {spotATM != null && (
-              <div>
-                <dt>Spot ATM</dt>
-                <dd>{fmtStrike(spotATM)}</dd>
-              </div>
-            )}
             <div>
-              <dt>Synthetic ATM</dt>
-              <dd>{fmtStrike(syntheticATM)}</dd>
+              <dt>Synthetic future</dt>
+              <dd>{synthetic == null ? "—" : priceFormat.format(synthetic)}</dd>
             </div>
             <div>
               <dt>Minimum premium in range</dt>

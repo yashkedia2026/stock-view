@@ -92,13 +92,13 @@ export default function MarketContext({
               ? sessionDescription(segment)
               : "No verified holiday calendar is configured for this segment. Check the exchange notice before relying on a session date."}
           </p>
-          <p>
-            {holidays
-              ? "Holiday list coverage is 1 Jan–31 Dec 2026. The date list is an exchange calendar reference, not confirmation of live session status. " +
+          {holidays && (
+            <p>
+              {"Holiday list coverage is 1 Jan–31 Dec 2026. The date list is an exchange calendar reference, not confirmation of live session status. " +
                 regularHours +
-                "."
-              : "Calendar coverage is unavailable for this segment."}
-          </p>
+                "."}
+            </p>
+          )}
           {upcoming.length ? (
             <ul>
               {upcoming.map((h) => (
@@ -111,10 +111,10 @@ export default function MarketContext({
               ))}
             </ul>
           ) : (
-            <p>No future 2026 holiday entries in this calendar.</p>
+            holidays && <p>No upcoming holidays in this calendar.</p>
           )}
           <p>
-            Sources{" "}
+            Source ·{" "}
             {segment === "MCXFO" ? (
               <a
                 href="https://www.mcxindia.com/market-operations/trading-surveillance/trading-holidays"
@@ -182,15 +182,18 @@ export default function MarketContext({
                 setUrl("");
               }}
             >
-              <input
-                aria-label="Event title"
-                placeholder="Event or news title"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                required
-              />
               <label>
-                Published at (browser local time)
+                Event title
+                <input
+                  aria-label="Event title"
+                  placeholder="Event or news title"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                Published (local time)
                 <input
                   aria-label="Published time in browser local time"
                   type="datetime-local"
@@ -199,22 +202,28 @@ export default function MarketContext({
                   required
                 />
               </label>
-              <input
-                aria-label="Event source name"
-                placeholder="Source name"
-                value={source}
-                onChange={(e) => setSource(e.target.value)}
-                required
-              />
-              <input
-                aria-label="Event source URL"
-                type="url"
-                placeholder="https:// source link"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                required
-              />
-              <button type="submit">Add</button>
+              <label>
+                Source
+                <input
+                  aria-label="Event source name"
+                  placeholder="Source name"
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                Link
+                <input
+                  aria-label="Event source URL"
+                  type="url"
+                  placeholder="https:// source link"
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit">Add event</button>
             </form>
             <ul>
               {events.map((event) => (

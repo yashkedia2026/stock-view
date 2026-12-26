@@ -86,8 +86,8 @@ function record(previous: History, next: Snapshot) {
 
 // A short in-memory cache avoids replaying a full sequence of requests on tab changes.
 const recent = new Map<string, { expires: number; series: Minute[] }>();
-export function useChain(
-  ids: string,
+export function useChain<T extends { ids: string }>(
+  select: (snapshot: Snapshot, history: History) => T,
   reference: string,
   segment: Segment,
   referenceQuote?: Quote,
@@ -97,6 +97,8 @@ export function useChain(
     quotes: {},
   });
   const [history, setHistory] = useState<History>({});
+  const selection = select(snapshot, history);
+  const { ids } = selection;
   useEffect(() => {
     if (reference && referenceQuote) {
       setHistory((prev) =>
@@ -140,7 +142,7 @@ export function useChain(
     const controller = new AbortController();
     const { signal } = controller;
     const keys = ids.split(",");
-    if (reference) keys.splice(2, 0, reference);
+    if (reference && !keys.includes(reference)) keys.splice(2, 0, reference);
     let busy = false;
     async function fill() {
       if (busy || document.hidden) return;
@@ -178,7 +180,7 @@ export function useChain(
           return false;
         });
         if (Object.keys(cached).length) merge(Object.keys(cached), cached);
-        // Prioritise the ATM pair before requesting the reference and outer strikes.
+        // Prioritise the reference pair before requesting the reference and outer strikes.
         let first = true;
         while (pending.length) {
           if (signal.aborted || document.hidden) return;
@@ -214,6 +216,7 @@ export function useChain(
     ? ids.split(",").filter((k) => !completed.current.has(k)).length
     : 0;
   return {
+    selection,
     snapshot,
     history,
     remaining,

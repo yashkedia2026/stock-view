@@ -10,11 +10,9 @@ export type SavedPair = {
 export type Basket = { id: string; name: string; items: Instrument[] };
 
 export function pairId(key: string, l: Layout) {
-  return [
-    key,
-    l.expiry,
-    l.follow ? (l.syntheticATM ? "synthetic" : "atm") : l.call + "/" + l.put,
-  ].join(":");
+  return [key, l.expiry, l.follow ? "synthetic" : l.call + "/" + l.put].join(
+    ":",
+  );
 }
 
 export function savePair(

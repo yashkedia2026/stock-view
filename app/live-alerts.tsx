@@ -46,7 +46,7 @@ export function LiveAlerts({
   open,
   notify,
 }: Props) {
-  const key = [
+  const prefix = [
     "pair-alerts",
     user,
     layout.instrumentKey ?? layout.symbol,
@@ -54,9 +54,21 @@ export function LiveAlerts({
     layout.call,
     layout.put,
     layout.follow,
-    layout.syntheticATM ?? false,
   ].join("/");
-  const [rules, setRules] = useState(() => read<PairRule>(key));
+  // The last storage segment used to be the optional synthetic ATM setting.
+  // Keep existing synthetic rules. Bring old spot thresholds across disarmed.
+  const key = prefix + "/" + layout.follow;
+  const legacy = prefix + "/" + !layout.follow;
+  const [rules, setRules] = useState(() => {
+    const saved = read<PairRule>(key);
+    try {
+      if (localStorage.getItem(key) != null) return saved;
+    } catch {
+      return saved;
+    }
+    const prior = read<PairRule>(legacy);
+    return layout.follow ? prior.map((r) => ({ ...r, enabled: false })) : prior;
+  });
   const [events, setEvents] = useState(() => read<Event>(key + "/history"));
   const [mode, setMode] = useState<PairRule["mode"]>("Above");
   const [source, setSource] = useState<PairRule["source"]>("Premium");
@@ -125,7 +137,14 @@ export function LiveAlerts({
     }
   }, [sample, rules, notify, layout.symbol, layout.expiry]);
   return (
-    <section className="live-alerts">
+    <section className="live-alerts premium-tools" hidden={!expanded}>
+      <h3>
+        Live pair alerts{" "}
+        <small role="status">
+          {sample ? "Foreground only" : "Paused"} ·{" "}
+          {rules.filter((r) => r.enabled).length} armed
+        </small>
+      </h3>
       <form
         className="premium-actions"
         onSubmit={(e) => {
@@ -184,17 +203,19 @@ export function LiveAlerts({
               <option>pts</option>
               <option>%</option>
             </select>
-            over{" "}
-            <input
-              name="minutes"
-              aria-label="Alert window minutes"
-              type="number"
-              defaultValue="5"
-              min="1"
-              max="375"
-              required
-            />
-            min
+            <label>
+              over{" "}
+              <input
+                name="minutes"
+                aria-label="Alert window minutes"
+                type="number"
+                defaultValue="5"
+                min="1"
+                max="375"
+                required
+              />
+              min
+            </label>
           </>
         )}
         <button type="submit">Set alert</button>
@@ -220,13 +241,9 @@ export function LiveAlerts({
           placeholder="Optional note"
           maxLength={80}
         />
-        <small role="status">
-          {added} · {sample ? "Foreground only" : "Paused"} ·{" "}
-          {rules.filter((r) => r.enabled).length} armed
-        </small>
+        {added && <small role="status">{added}</small>}
       </form>
-      <div hidden={!expanded} className="premium-tools">
-        <h3>Live pair alerts</h3>
+      <div>
         <p>
           One alert per crossing. Spike windows use uninterrupted live samples.
           Leaving this pair pauses monitoring.
@@ -257,10 +274,20 @@ export function LiveAlerts({
             </button>
           </div>
         ))}
-        <h3>Sampled crossings</h3>
+        {events.length > 0 && <h3>Sampled crossings</h3>}
         {events.map((e) => (
-          <button key={e.id + e.sample.time} onClick={() => open(e.sample)}>
-            {e.message}
+          <button
+            className="alert-crossing"
+            key={e.id + e.sample.time}
+            onClick={() => open(e.sample)}
+            title={e.message}
+          >
+            <span>
+              {stamp(e.sample.time)} IST · {e.sample.call} CE / {e.sample.put}{" "}
+              PE
+            </span>
+            <strong>{fmt(e.sample.premium)} pts</strong>
+            <small>{e.message}</small>
           </button>
         ))}
       </div>

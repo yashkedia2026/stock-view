@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { join, bars, movement } from "../lib/premium.ts";
+import {
+  atm,
+  fixedATM,
+  join,
+  bars,
+  movement,
+  quotedFuture,
+  syntheticMinutes,
+} from "../lib/premium.ts";
 import { parseMinutes } from "../lib/option-chain.ts";
 const chain = {
   date: "2026-12-24",
@@ -57,11 +65,18 @@ test("missing legs break bars and prevent stale signals", () => {
   assert.equal(bars(gap, 5)[1].breakBefore, true);
   assert.equal(join(chain, pair, { ...data, P: [] }).length, 0);
 });
+// At 60 and 120, parity points up from the 100 seed. At 180 the
+// underlying moves up to the 110 seed, whose parity price points back down.
+const rolling = {
+  ...data,
+  D: [[60, 80, 2, 1], [120, 84, 3, 3], ...data.D],
+  Q: [[60, 80, 3, 2], [120, 78, 5, 2], ...data.Q],
+};
 test("ATM changes split sampled candles, cannot produce a premium move", () => {
-  const follow = join(chain, { ...pair, follow: true }, data);
+  const follow = join(chain, { ...pair, follow: true }, rolling);
   assert.deepEqual(
     follow.map((r) => r.call),
-    [100, 100, 110],
+    [110, 110, 100],
   );
   assert.equal(movement(follow, 1), undefined);
   const candle = bars(follow, 5);
@@ -77,23 +92,66 @@ test("ATM changes split sampled candles, cannot produce a premium move", () => {
   );
 });
 test("synthetic ATM uses synchronized spot ATM legs and skips zero-volume minutes", () => {
-  const config = { ...pair, follow: true, syntheticATM: true };
+  const config = { ...pair, follow: true };
   const feed = { ...data, D: [[60, 70, 2, 4]], Q: [[60, 66, 2, 4]] };
   assert.equal(join(chain, config, feed)[0].call, 110);
   assert.equal(join(chain, config, { ...feed, C: [[60, 84, 2, 0]] }).length, 0);
 });
 test("OI change requires consecutive observations of the same pair", () => {
-  const feed = {
-    ...data,
-    P: [
-      [60, 76, 3],
-      [120, 74, 5],
-      [180, 70, 6],
-    ],
-  };
-  const rows = join(chain, { ...pair, follow: true }, feed);
+  const rows = join(chain, { ...pair, follow: true }, rolling);
   assert.deepEqual(
     rows.map((r) => r.oiChange),
     [undefined, 3, undefined],
   );
+});
+
+test("ATM locks to the nearest paired strike using the synthetic future", () => {
+  const seed = atm(chain, 101);
+  const quotes = {
+    C: { price: 84, updated: 60 },
+    P: { price: 76, updated: 60 },
+  };
+  const future = quotedFuture(seed, quotes, 61);
+  assert.equal(future, 108);
+  assert.equal(fixedATM(chain, future, "ABC").call, 110);
+  assert.equal(atm(chain, 119).strike, 110);
+  assert.equal(atm(chain, 105).strike, 100);
+  for (const P of [
+    undefined,
+    { price: 0, updated: 60 },
+    { price: 76, updated: 53 },
+  ]) {
+    assert.equal(quotedFuture(seed, { ...quotes, P }, 61), undefined);
+  }
+  assert.equal(quotedFuture(seed, quotes, 76), undefined);
+  assert.equal(
+    quotedFuture(seed, { ...quotes, P: { price: 200, updated: 60 } }, 61),
+    undefined,
+  );
+});
+test("replay uses only synchronized seed closes and never reselects a fixed pair", () => {
+  assert.deepEqual(
+    [...syntheticMinutes(chain, rolling)],
+    [
+      [60, 108],
+      [120, 114],
+      [180, 100],
+    ],
+  );
+  const fixed = join(chain, pair, rolling);
+  assert.deepEqual(
+    fixed.map((r) => r.call),
+    [100, 100, 100],
+  );
+  assert.equal(fixed[2].atmReference, 100);
+  assert.equal(fixed[2].synthetic, 115);
+  const broken = {
+    ...rolling,
+    P: [
+      [60, 76, 3, 0],
+      [120, 0, 5, 1],
+    ],
+    Q: [],
+  };
+  assert.deepEqual(join(chain, { ...pair, follow: true }, broken), []);
 });
