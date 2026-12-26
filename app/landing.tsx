@@ -8,7 +8,7 @@ import {
   ChartCandlestick,
   Plus,
 } from "lucide-react";
-import { Account } from "./ui";
+import AuthScreen from "./auth-screen";
 import styles from "./landing.module.css";
 
 const features = [
@@ -337,7 +337,7 @@ export default function Landing() {
           </a>
         </div>
       </footer>
-      {mode && <Account initialMode={mode} close={() => setMode(null)} />}
+      {mode && <AuthScreen initialMode={mode} close={() => setMode(null)} />}
     </div>
   );
 }

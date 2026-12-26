@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import { market, supabase } from "../lib/account";
 import Landing from "./landing";
-import { Account } from "./ui";
+import AuthScreen from "./auth-screen";
 
 const Terminal = dynamic(() => import("./terminal"), {
   loading: () => <main className="loading">Opening StockView…</main>,
@@ -36,7 +36,10 @@ export default function Page() {
     return (
       <>
         <Landing />
-        <Account recovery close={() => setRecovery(false)} />
+        <AuthScreen
+          initialMode="New password"
+          close={() => setRecovery(false)}
+        />
       </>
     );
   if (user || local) return <Terminal key={user?.id || "local"} user={user} />;

@@ -129,7 +129,6 @@ small {
 .result button,
 .finder-input,
 .filters,
-.auth-links,
 .menu label {
   display: flex;
   align-items: center;
@@ -874,8 +873,7 @@ aside {
   justify-content: space-between;
   margin-bottom: 17px;
 }
-.finder-input,
-.auth input {
+.finder-input {
   padding: 0 12px;
   border-radius: 8px;
   background: var(--raised);
@@ -1065,18 +1063,6 @@ aside {
   line-height: 1.6;
   color: var(--muted);
   margin-bottom: 13px;
-}
-.auth,
-.auth label {
-  display: grid;
-  gap: 10px;
-}
-.auth {
-  gap: 18px;
-}
-.auth-links {
-  justify-content: space-between;
-  color: var(--accent);
 }
 .primary {
   padding: 12px;

@@ -512,80 +512,19 @@ export function Account({
   children,
   close,
   user,
-  recovery = false,
-  initialMode = "Sign in",
 }: {
   close: () => void;
-  user?: string;
+  user: string;
   children?: React.ReactNode;
-  recovery?: boolean;
-  initialMode?: "Sign in" | "Create account";
 }) {
-  const [mode, setMode] = useState<string>(
-    recovery ? "New password" : initialMode,
-  );
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!supabase) return;
-    const data = new FormData(event.currentTarget);
-    const email = String(data.get("email") ?? "").trim();
-    const password = String(data.get("password") ?? "");
-    setBusy(true);
-    setMessage("");
-    try {
-      if (mode === "Reset password") {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: location.origin,
-        });
-        if (error) throw error;
-        setMessage("Check your inbox for the reset link.");
-      } else if (mode === "New password") {
-        const { error } = await supabase.auth.updateUser({ password });
-        if (error) throw error;
-        close();
-      } else {
-        const { data: result, error } =
-          mode === "Create account"
-            ? await supabase.auth.signUp({ email, password })
-            : await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-        if (result.session) close();
-        else setMessage("Check your inbox to confirm your email.");
-      }
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Please try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
-    <Modal
-      title={
-        !supabase
-          ? user
-            ? "Local workspace"
-            : "Account access unavailable"
-          : user && !recovery
-            ? "Your account"
-            : mode
-      }
-      close={close}
-    >
+    <Modal title={supabase ? "Your account" : "Local workspace"} close={close}>
       {!supabase ? (
-        user ? (
-          <p>
-            Your watchlist and chart settings are saved in this browser. Account
-            sync requires a Stock View Supabase connection.
-          </p>
-        ) : (
-          <p>
-            Sign in and registration are currently unavailable. Please try again
-            later.
-          </p>
-        )
-      ) : user && !recovery ? (
+        <p>
+          Your watchlist and chart settings are saved in this browser. Account
+          sync requires a Stock View Supabase connection.
+        </p>
+      ) : (
         <>
           <p>{user}</p>
           <button
@@ -598,66 +537,20 @@ export function Account({
             Sign out
           </button>
         </>
-      ) : (
-        <form className="auth" onSubmit={submit}>
-          {mode !== "New password" && (
-            <label>
-              Email
-              <input name="email" type="email" required autoComplete="email" />
-            </label>
-          )}
-          {mode !== "Reset password" && (
-            <label>
-              Password
-              <input
-                name="password"
-                minLength={8}
-                type="password"
-                required
-                autoComplete={
-                  mode === "Sign in" ? "current-password" : "new-password"
-                }
-              />
-            </label>
-          )}
-          {message && <p role="status">{message}</p>}
-          <button className="primary" disabled={busy}>
-            {busy ? "Please wait…" : mode}
-          </button>
-          <div className="auth-links">
-            {(mode === "Sign in"
-              ? ["Create account", "Reset password"]
-              : ["Sign in"]
-            ).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  setMode(m);
-                  setMessage("");
-                }}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-        </form>
       )}
       {children}
-      {user && !recovery && (
-        <small className="mt-5 block border-t border-[var(--border)] pt-3">
-          <a
-            className="link underline underline-offset-2"
-            href="https://www.tradingview.com/"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            TradingView Lightweight Charts™
-          </a>
-          <br />
-          Copyright (c) 2025 TradingView, Inc.
-        </small>
-      )}
+      <small className="mt-5 block border-t border-[var(--border)] pt-3">
+        <a
+          className="link underline underline-offset-2"
+          href="https://www.tradingview.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          TradingView Lightweight Charts™
+        </a>
+        <br />
+        Copyright (c) 2025 TradingView, Inc.
+      </small>
     </Modal>
   );
 }
