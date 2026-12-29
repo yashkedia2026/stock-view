@@ -693,14 +693,6 @@
 .oi-summary .oi-pain b {
   color: var(--pain);
 }
-.oi-pain::before {
-  content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  transform: rotate(45deg);
-  background: currentColor;
-}
 @container (max-width: 740px) {
   .oi-levels {
     display: contents;

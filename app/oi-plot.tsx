@@ -440,31 +440,22 @@ export function InterestPlot({
                 </g>
               );
             })}
-            {pain != null && (
-              <g className="oi-pain-marker" pointerEvents="none">
-                {inView ? (
-                  <path
-                    transform={`translate(${painX} 25)`}
-                    d="M0 -6 L6 0 0 6 -6 0 Z"
-                    stroke="var(--bg)"
-                    fill="currentColor"
-                  />
-                ) : (
-                  <text
-                    x={scroll + (painLeft ? left + 4 : size.width - right - 4)}
-                    y={40}
-                    textAnchor={painLeft ? "start" : "end"}
-                    fill="currentColor"
-                    stroke="var(--bg)"
-                    strokeWidth="4"
-                    paintOrder="stroke"
-                  >
-                    {painLeft ? "← " : ""}
-                    {painLabel} {exact(pain)}
-                    {painLeft ? "" : " →"}
-                  </text>
-                )}
-              </g>
+            {pain != null && !inView && (
+              <text
+                className="oi-pain-marker"
+                pointerEvents="none"
+                x={scroll + (painLeft ? left + 4 : size.width - right - 4)}
+                y={40}
+                textAnchor={painLeft ? "start" : "end"}
+                fill="currentColor"
+                stroke="var(--bg)"
+                strokeWidth="4"
+                paintOrder="stroke"
+              >
+                {painLeft ? "← " : ""}
+                {painLabel} {exact(pain)}
+                {painLeft ? "" : " →"}
+              </text>
             )}
             {showMarker && (
               <g pointerEvents="none">
@@ -479,7 +470,7 @@ export function InterestPlot({
                 <line
                   x1={markerX}
                   x2={markerX}
-                  y1={inView && Math.abs(painX - markerX) < 7 ? 33 : 23}
+                  y1={23}
                   y2={height - 24}
                   stroke="var(--accent)"
                   strokeWidth="1.6"
