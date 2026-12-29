@@ -36,6 +36,7 @@ export function InterestPlot({
   index: isIndex,
   windowLabel,
   marker,
+  pain,
   atm,
   showPCR,
   loading,
@@ -51,6 +52,7 @@ export function InterestPlot({
   index: boolean;
   windowLabel: string;
   marker?: number;
+  pain?: number;
   atm?: number;
   showPCR: boolean;
   loading: boolean;
@@ -107,6 +109,14 @@ export function InterestPlot({
   const bar = Math.min(24, (step - 2) * 0.39);
   const atmIndex = rows.findIndex((row) => row.strike === atm);
   const markerAt = marker != null ? markerIndex(rows, marker) : undefined;
+  const painIndex = rows.findIndex((row) => row.strike === pain);
+  const painX = painIndex < 0 ? undefined : x(painIndex);
+  const inView =
+    painX != null &&
+    painX >= scroll + left &&
+    painX <= scroll + size.width - right;
+  const painLeft =
+    painX == null ? (pain ?? 0) < rows[0].strike : painX < scroll + left;
   const centerScreen = left + (size.width - left - right) / 2;
   const current =
     rows.find((r) => r.strike === focus) ??
@@ -119,6 +129,18 @@ export function InterestPlot({
       ? Number(n.toPrecision(3)) + "%"
       : formatCount(n, format);
   const stride = Math.max(1, Math.ceil(56 / step));
+  function showStrikeLabel(i: number) {
+    // Prioritize ATM, then Max Pain, then evenly spaced ticks.
+    if (i === atmIndex) return true;
+    if (
+      painIndex >= 0 &&
+      (atmIndex < 0 || Math.abs(painIndex - atmIndex) >= stride)
+    ) {
+      if (i === painIndex) return true;
+      if (Math.abs(i - painIndex) < stride) return false;
+    }
+    return (i - Math.max(0, atmIndex)) % stride === 0;
+  }
   const area = height - 110;
   const panels: { key: keyof Leg; name: string; top: number; h: number }[] = [
     {
@@ -169,6 +191,9 @@ export function InterestPlot({
           tabIndex={0}
           role="slider"
           aria-label="Inspect strike"
+          aria-description={
+            pain == null ? undefined : "Max Pain " + exact(pain)
+          }
           aria-valuemin={rows[0].strike}
           aria-valuemax={rows.at(-1)!.strike}
           aria-valuenow={current.strike}
@@ -402,6 +427,42 @@ export function InterestPlot({
                 </g>
               );
             })}
+            {pain != null && (
+              <g className="oi-pain-marker" pointerEvents="none">
+                {inView ? (
+                  <>
+                    <line
+                      x1={painX}
+                      x2={painX}
+                      y1={25}
+                      y2={height - 24}
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeDasharray="8 4"
+                    />
+                    <path
+                      transform={`translate(${painX} 25)`}
+                      d="M0 -6 L6 0 0 6 -6 0 Z"
+                      stroke="var(--bg)"
+                      fill="currentColor"
+                    />
+                  </>
+                ) : (
+                  <text
+                    x={scroll + (painLeft ? left + 4 : size.width - right - 4)}
+                    y={40}
+                    textAnchor={painLeft ? "start" : "end"}
+                    fill="currentColor"
+                    stroke="var(--bg)"
+                    strokeWidth="4"
+                    paintOrder="stroke"
+                  >
+                    {painLeft ? "← " : ""}Max Pain {exact(pain)}
+                    {painLeft ? "" : " →"}
+                  </text>
+                )}
+              </g>
+            )}
             {markerAt != null &&
               x(markerAt) - scroll >= left &&
               x(markerAt) - scroll <= size.width - right && (
@@ -417,7 +478,7 @@ export function InterestPlot({
               )}
             {rows.map(
               (row, i) =>
-                (i - Math.max(0, atmIndex)) % stride === 0 &&
+                showStrikeLabel(i) &&
                 x(i) - scroll > 22 &&
                 x(i) - scroll < size.width - 22 && (
                   <text
@@ -425,7 +486,13 @@ export function InterestPlot({
                     textAnchor="middle"
                     x={x(i)}
                     y={height - 6}
-                    className={i === atmIndex ? "oi-atm-label" : ""}
+                    className={
+                      i === atmIndex
+                        ? "oi-atm-label"
+                        : i === painIndex
+                          ? "oi-pain-label"
+                          : ""
+                    }
                   >
                     {exact(row.strike)}
                   </text>
@@ -444,6 +511,7 @@ export function InterestPlot({
             <header>
               <b>
                 {exact(current.strike)} {current.strike === atm ? "· ATM" : ""}
+                {current.strike === pain && " · Max Pain"}
               </b>
               {pinned ? (
                 <button

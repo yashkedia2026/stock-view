@@ -7,6 +7,7 @@ import {
   type Quote,
   type Segment,
 } from "../lib/market";
+import type { InterestMap } from "../lib/open-interest";
 import type { History, Minute, Snapshot } from "../lib/option-chain";
 
 function usePoll(
@@ -90,7 +91,9 @@ export function useChain<T extends { ids: string }>(
   select: (snapshot: Snapshot, history: History) => T,
   reference: string,
   segment: Segment,
-  referenceQuote?: Quote,
+  referenceQuote: Quote | undefined,
+  expiryIds: string,
+  replay: boolean,
 ) {
   const [snapshot, setSnapshot] = useState<Snapshot>({
     interest: {},
@@ -99,6 +102,13 @@ export function useChain<T extends { ids: string }>(
   const [history, setHistory] = useState<History>({});
   const selection = select(snapshot, history);
   const { ids } = selection;
+  const [expiryInterest, setExpiryInterest] = useState<InterestMap>();
+  // Only replay needs minute history outside the chart window.
+  const historyIds = replay
+    ? [...new Set([ids, expiryIds].join(",").split(",").filter(Boolean))].join(
+        ",",
+      )
+    : ids;
   useEffect(() => {
     if (reference && referenceQuote) {
       setHistory((prev) =>
@@ -110,8 +120,9 @@ export function useChain<T extends { ids: string }>(
   const [historyError, setHistoryError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const completed = useRef(new Set<string>());
-  const status = usePoll(ids, segment, async (signal) => {
-    const keys = ids.split(",");
+  const status = usePoll(ids + "|" + expiryIds, segment, async (signal) => {
+    const keys = ids.split(",").filter(Boolean);
+    const all: InterestMap = {};
     for (let i = 0; i < keys.length; i += 50) {
       if (signal.aborted || document.hidden) return;
       const batch = keys.slice(i, i + 50);
@@ -121,6 +132,7 @@ export function useChain<T extends { ids: string }>(
         signal,
       );
       if (signal.aborted) return;
+      Object.assign(all, next.interest);
       setSnapshot((prev) => {
         const interest = { ...prev.interest },
           quotes = { ...prev.quotes };
@@ -136,12 +148,22 @@ export function useChain<T extends { ids: string }>(
       setHistory((prev) => record(prev, next));
     }
     setLoaded(ids);
+    // Reuse visible OI and request only OI for the rest. Publish atomically
+    // so Max Pain never mixes partial batches from different refreshes.
+    const visible = new Set(keys);
+    const extra = expiryIds.split(",").filter((k) => k && !visible.has(k));
+    for (let i = 0; i < extra.length; i += 50) {
+      if (signal.aborted || document.hidden) return;
+      const ids = extra.slice(i, i + 50).join(",");
+      Object.assign(all, await market<InterestMap>("oi", { ids }, signal));
+    }
+    if (!signal.aborted) setExpiryInterest(all);
   });
   useEffect(() => {
-    if (!ids) return;
+    if (!historyIds) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const keys = ids.split(",");
+    const keys = historyIds.split(",");
     if (reference && !keys.includes(reference)) keys.splice(2, 0, reference);
     let busy = false;
     async function fill() {
@@ -211,12 +233,13 @@ export function useChain<T extends { ids: string }>(
       controller.abort();
       document.removeEventListener("visibilitychange", fill);
     };
-  }, [ids, reference, attempt]);
-  const remaining = ids
-    ? ids.split(",").filter((k) => !completed.current.has(k)).length
+  }, [historyIds, reference, attempt]);
+  const remaining = historyIds
+    ? historyIds.split(",").filter((k) => !completed.current.has(k)).length
     : 0;
   return {
     selection,
+    expiryInterest,
     snapshot,
     history,
     remaining,

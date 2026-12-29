@@ -4,6 +4,7 @@ import {
   chainRows,
   maxPain,
   estimateGreeks,
+  impliedGreeks,
   minuteAt,
   nearest,
   optionDirectory,
@@ -19,6 +20,59 @@ test("max pain uses complete call and put OI and returns the minimum payout stri
   ];
   assert.equal(maxPain(rows), 100);
   assert.equal(maxPain([{ strike: 1, call: { oi: 3 }, put: {} }]), undefined);
+});
+
+test("max pain includes outer strikes and rejects incomplete chains", () => {
+  const strikes = [90, 100, 110, 150].map((strike) => ({
+    strike,
+    CE: "C" + strike,
+    PE: "P" + strike,
+  }));
+  const interest = {},
+    history = {};
+  for (const { CE, PE } of strikes) {
+    interest[CE] = { value: 1, updated: 180 };
+    interest[PE] = { value: PE === "P150" ? 50 : 1, updated: 180 };
+    history[CE] = [[60, 2, CE === "C90" ? 50 : 1]];
+    history[PE] = [[60, 2, 1]];
+  }
+  const rows = (time) =>
+    chainRows(strikes, { interest, quotes: {} }, history, 60, time);
+  assert.equal(maxPain(rows().slice(0, 3)), 100);
+  assert.equal(maxPain(rows().reverse()), 150);
+  assert.equal(maxPain(rows(60)), 90);
+  assert.equal(maxPain(rows(120)), undefined);
+  delete interest.P150;
+  assert.equal(maxPain(rows()), undefined);
+});
+
+test("max pain chooses the lower of tied strikes and ignores empty expiries", () => {
+  const row = (strike, c, p) => ({ strike, call: { oi: c }, put: { oi: p } });
+  assert.equal(maxPain([row(130, 0, 5), row(90, 5, 0)]), 90);
+  assert.equal(maxPain([row(90, 0, 0), row(110, 0, 0)]), undefined);
+});
+
+test("recovers per-leg implied volatility and model Greeks from option prices", () => {
+  const call = impliedGreeks("call", 10.450583572, 100, 100, 1, 5);
+  const put = impliedGreeks("put", 5.573526022, 100, 100, 1, 5);
+  assert.ok(Math.abs(call.iv - 20) < 0.001);
+  assert.ok(Math.abs(put.iv - 20) < 0.001);
+  assert.ok(Math.abs(call.delta - 0.63683) < 0.00001);
+  assert.ok(Math.abs(put.delta + 0.36317) < 0.00001);
+  const higherIV = impliedGreeks("call", 11.923538, 100, 100, 1, 0);
+  assert.ok(Math.abs(higherIV.iv - 30) < 0.001);
+  const future = impliedGreeks("call", 7.577082146, 100, 100, 1, 5, true);
+  assert.ok(Math.abs(future.iv - 20) < 0.001);
+  assert.ok(Math.abs(future.delta - 0.5135) < 0.00001);
+});
+
+test("IV has no constant fallback for missing prices, impossible quotes or expired options", () => {
+  for (const price of [undefined, NaN, 0, -1, 5, 10, 110]) {
+    assert.equal(impliedGreeks("call", price, 110, 100, 1, 0), undefined);
+    assert.equal(impliedGreeks("put", price, 100, 110, 1, 0), undefined);
+  }
+  assert.equal(impliedGreeks("put", 5, 100, 100, 0, 5), undefined);
+  assert.equal(impliedGreeks("call", 5, undefined, 100, 1, 5), undefined);
 });
 
 test("estimated Black-Scholes Greeks are finite and call/put deltas differ", () => {

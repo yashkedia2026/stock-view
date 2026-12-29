@@ -355,9 +355,6 @@
   }
 }
 @container (max-width: 740px) {
-  .oi-summary .spacer {
-    display: none;
-  }
   .oi-summary {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -400,14 +397,14 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
-  .oi-summary span:first-child {
+  .oi-summary > span:first-child {
     grid-column: span 2;
   }
-  .oi-summary span:first-child b {
+  .oi-summary > span:first-child b {
     display: inline;
     margin-left: 6px;
   }
-  .oi-summary span:nth-child(4) {
+  .oi-summary > span:nth-child(4) {
     grid-row: 1;
     grid-column: 3;
   }
@@ -598,9 +595,6 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .oi-summary .spacer {
-    display: none;
-  }
   .oi-options {
     position: sticky;
     top: 0;
@@ -649,15 +643,15 @@
     gap: 8px 4px;
     padding: 10px 0;
   }
-  .oi-summary span:first-child {
+  .oi-summary > span:first-child {
     grid-column: auto;
     order: 3;
   }
-  .oi-summary span:first-child b {
+  .oi-summary > span:first-child b {
     display: block;
     margin-left: 0;
   }
-  .oi-summary span:nth-child(4) {
+  .oi-summary > span:nth-child(4) {
     grid-row: auto;
     grid-column: auto;
     order: -1;
@@ -680,4 +674,127 @@
   .oi-settings svg {
     display: none;
   }
+}
+
+.oi-workspace {
+  --pain: #c697ff;
+}
+.light .oi-workspace {
+  --pain: #803cca;
+}
+.oi-levels {
+  display: flex;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+}
+.oi-pain-marker,
+.oi-summary .oi-pain,
+.oi-summary .oi-pain b {
+  color: var(--pain);
+}
+.oi-pain::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+  background: currentColor;
+}
+@container (max-width: 740px) {
+  .oi-levels {
+    display: contents;
+  }
+}
+.oi-greeks {
+  flex: none;
+  order: 3;
+  margin: 4px 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--top);
+  overflow: hidden;
+}
+.oi-greeks > button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 12px 14px;
+  gap: 12px;
+  font-weight: 600;
+}
+.oi-greeks > button:hover {
+  background: var(--hover);
+}
+.oi-greeks > button small {
+  margin-left: auto;
+  color: var(--muted);
+  font-weight: 450;
+}
+.oi-greeks > button[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.oi-greeks p {
+  padding: 0 14px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.oi-greeks-scroll {
+  max-height: min(400px, 52vh);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.oi-greeks table {
+  width: 100%;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.oi-greeks :is(td, th) {
+  text-align: right;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+}
+.oi-greeks thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--raised);
+  color: var(--muted);
+}
+.oi-greeks th {
+  font-weight: 600;
+}
+.oi-greeks thead tr:first-child th,
+.oi-greeks tbody th {
+  text-align: center;
+}
+.oi-greeks tbody th {
+  background: var(--raised);
+}
+.oi-greeks tbody tr:hover {
+  background: var(--hover);
+}
+.oi-greeks tbody .oi-atm > * {
+  background: var(--wash);
+  color: var(--accent);
+  font-weight: 600;
+}
+.oi-greeks th small {
+  margin-left: 6px;
+  font-size: 10px;
+}
+@container (max-width: 740px) {
+  .oi-greeks thead tr:first-child th:first-child {
+    text-align: right;
+  }
+  .oi-greeks thead tr:first-child th:last-child {
+    text-align: left;
+  }
+}
+.oi-plot .oi-pain-label {
+  fill: var(--pain);
+  font-weight: 700;
 }

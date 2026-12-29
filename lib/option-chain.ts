@@ -205,24 +205,15 @@ export function totals(rows: ChainRow[]) {
 
 /** Strike with the lowest expiry payoff from currently observed open interest. */
 export function maxPain(rows: ChainRow[]) {
-  const usable = rows.filter((r) => r.call.oi != null && r.put.oi != null);
-  if (!usable.length) return undefined;
-  let best: number | undefined,
-    minimum = Infinity;
-  for (const settle of usable.map((r) => r.strike)) {
-    const payout = usable.reduce(
-      (sum, r) =>
-        sum +
-        Math.max(settle - r.strike, 0) * r.call.oi! +
-        Math.max(r.strike - settle, 0) * r.put.oi!,
-      0,
-    );
-    if (payout < minimum) {
-      minimum = payout;
-      best = settle;
-    }
+  const { calls, puts } = totals(rows);
+  if (calls == null || puts == null || !(calls + puts > 0)) return;
+  // Between strikes, payout slope is ITM call OI minus ITM put OI.
+  // The first nonnegative slope gives the lower strike on a flat minimum.
+  let slope = -puts;
+  for (const row of [...rows].sort((a, b) => a.strike - b.strike)) {
+    slope += row.call.oi! + row.put.oi!;
+    if (slope >= 0) return row.strike;
   }
-  return best;
 }
 
 export type Greeks = {
@@ -248,7 +239,7 @@ function normalCdf(x: number) {
             t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
   return sign < 0 ? 1 - p : p;
 }
-/** European Black-Scholes estimates per underlying unit. Theta is per calendar day. */
+/** European Black-Scholes (spot) or Black-76 (future). Theta is per calendar day. */
 export function estimateGreeks(
   side: "call" | "put",
   spot: number,
@@ -256,6 +247,7 @@ export function estimateGreeks(
   years: number,
   ratePercent: number,
   volatilityPercent: number,
+  future = false,
 ): Greeks | undefined {
   const sigma = volatilityPercent / 100,
     rate = ratePercent / 100;
@@ -267,21 +259,85 @@ export function estimateGreeks(
     sigma <= 0
   )
     return;
+  const carry = future ? 0 : rate;
   const rootT = Math.sqrt(years),
     d1 =
-      (Math.log(spot / strike) + (rate + (sigma * sigma) / 2) * years) /
+      (Math.log(spot / strike) + (carry + (sigma * sigma) / 2) * years) /
       (sigma * rootT),
     d2 = d1 - sigma * rootT;
   const density = normalDensity(d1),
     discount = Math.exp(-rate * years);
-  const delta = side === "call" ? normalCdf(d1) : normalCdf(d1) - 1;
-  const gamma = density / (spot * sigma * rootT);
-  const vega = (spot * density * rootT) / 100;
+  const factor = future ? discount : 1;
+  const sign = side === "call" ? 1 : -1;
+  const delta = factor * sign * normalCdf(sign * d1);
+  const gamma = (factor * density) / (spot * sigma * rootT);
+  const vega = (factor * spot * density * rootT) / 100;
   const thetaAnnual =
-    side === "call"
-      ? -(spot * density * sigma) / (2 * rootT) -
-        rate * strike * discount * normalCdf(d2)
-      : -(spot * density * sigma) / (2 * rootT) +
-        rate * strike * discount * normalCdf(-d2);
+    -(factor * spot * density * sigma) / (2 * rootT) -
+    sign * rate * strike * discount * normalCdf(sign * d2) +
+    (future ? rate * spot * delta : 0);
   return { delta, gamma, theta: thetaAnnual / 365, vega };
+}
+
+/** Infer annualised IV from this leg's premium, using the same model for its Greeks. */
+export function impliedGreeks(
+  side: "call" | "put",
+  price: number | undefined,
+  reference: number | undefined,
+  strike: number,
+  years: number,
+  ratePercent: number,
+  future = false,
+) {
+  if (
+    price == null ||
+    reference == null ||
+    ![price, reference, strike, years, ratePercent].every(Number.isFinite) ||
+    reference <= 0 ||
+    strike <= 0 ||
+    years <= 0 ||
+    price <= 0
+  )
+    return;
+
+  const discount = Math.exp((-ratePercent * years) / 100);
+  const asset = future ? reference * discount : reference;
+  const exercise = strike * discount;
+  const sign = side === "call" ? 1 : -1;
+  if (
+    price <= sign * (asset - exercise) ||
+    price >= (side === "call" ? asset : exercise)
+  )
+    return;
+
+  // Solve for total standard deviation. The premium increases monotonically.
+  const logMoneyness = Math.log(asset / exercise);
+  function premium(width: number) {
+    const d1 = logMoneyness / width + width / 2;
+    return (
+      sign *
+      (asset * normalCdf(sign * d1) - exercise * normalCdf(sign * (d1 - width)))
+    );
+  }
+  let low = 0,
+    high = 1;
+  while (high < 32 && premium(high) < price) high *= 2;
+  for (let i = 0; i < 48; i++) {
+    const mid = (low + high) / 2;
+    if (premium(mid) < price) low = mid;
+    else high = mid;
+  }
+  if (Math.abs(premium(high) - price) > 1e-7 * Math.max(1, price)) return;
+  const iv = (100 * high) / Math.sqrt(years);
+  const greeks = estimateGreeks(
+    side,
+    reference,
+    strike,
+    years,
+    ratePercent,
+    iv,
+    future,
+  );
+  if (greeks && Object.values(greeks).every(Number.isFinite))
+    return { iv, ...greeks };
 }

@@ -15,7 +15,6 @@ import {
 import {
   chainRows,
   maxPain,
-  estimateGreeks,
   minuteAt,
   type Snapshot,
   totals,
@@ -28,6 +27,7 @@ import {
   syntheticFuture,
 } from "../lib/premium";
 import { useChain, useReference } from "./use-chain";
+import { GreeksPanel } from "./oi-greeks";
 import { InterestPlot } from "./oi-plot";
 import {
   DisplayControls,
@@ -264,10 +264,8 @@ function ExpiryView({
   const [period, setPeriod] = useState(0);
   const [replay, setReplay] = useState(initialTime);
   const [showPCR, setShowPCR] = useState(false);
-  const [showMaxPain, setShowMaxPain] = useState(false);
   const [showGreeks, setShowGreeks] = useState(false);
   const [rate, setRate] = useState(6.5);
-  const [volatility, setVolatility] = useState(20);
   const inLots = commodity(active.segment);
   const refIds = [chain.spot, chain.future]
     .filter((id) => id && id !== active.key)
@@ -342,15 +340,20 @@ function ExpiryView({
     refKey,
     active.segment,
     refKey === active.key ? quote : refs.prices?.[refKey],
+    strikes
+      .flatMap((s) => [s.CE, s.PE])
+      .filter(Boolean)
+      .join(","),
+    replay != null,
   );
   const { selected, marker, synthetic, atm } = feed.selection;
   const now = nowIST(),
     day = startDay(now);
   const start = day + (inLots ? 32400 : 33300);
-  const latest = Math.min(
-    day + (inLots ? 86040 : 55740),
-    Math.floor(now / 60) * 60,
-  );
+  // App timestamps use IST wall time encoded as Unix seconds.
+  const sessionClose = inLots ? 23 * 3600 + 55 * 60 : 15 * 3600 + 30 * 60;
+  const expiryTime = Date.parse(chain.date) / 1000 + sessionClose;
+  const latest = Math.min(day + sessionClose - 60, Math.floor(now / 60) * 60);
   const end = replay ?? latest;
   const baseline = period ? end - period * 60 : start;
   const rows = chainRows(
@@ -361,7 +364,28 @@ function ExpiryView({
     replay,
   );
   const { calls, puts, ratio } = totals(rows);
-  const pain = range === 0 ? maxPain(rows) : undefined;
+  const pain =
+    replay == null && feed.failed
+      ? undefined
+      : maxPain(
+          chainRows(
+            strikes,
+            { interest: feed.expiryInterest ?? {}, quotes: {} },
+            feed.history,
+            baseline,
+            replay,
+          ),
+        );
+  const painStatus =
+    replay != null
+      ? feed.remaining && !feed.historyError
+        ? "Loading…"
+        : "Incomplete OI"
+      : feed.failed
+        ? "Unavailable"
+        : !feed.expiryInterest
+          ? "Loading…"
+          : "Incomplete OI";
   const index = active.kind === "INDEX" || !!chain.indexDerivative;
   const lotSize = validLot(chain.lotSize) ? chain.lotSize : undefined;
   const fixedUnit = inLots ? "Lots" : !lotSize ? "Qty" : undefined;
@@ -534,7 +558,7 @@ function ExpiryView({
                   checked={showGreeks}
                   onChange={(e) => setShowGreeks(e.target.checked)}
                 />
-                Estimated Greeks
+                Expand Greeks
               </label>
               <label className="oi-toggle">
                 <input
@@ -552,43 +576,64 @@ function ExpiryView({
                 />
                 Price vs OI
               </label>
-              {showGreeks && (
-                <>
-                  <label>
-                    Rate (%)
-                    <input
-                      aria-label="Greek interest rate percent"
-                      type="number"
-                      step="0.1"
-                      value={rate}
-                      onChange={(e) => setRate(+e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Volatility (%)
-                    <input
-                      aria-label="Greek volatility percent"
-                      type="number"
-                      step="0.1"
-                      min="0.1"
-                      value={volatility}
-                      onChange={(e) => setVolatility(+e.target.value)}
-                    />
-                  </label>
-                </>
-              )}
-              <label className="oi-toggle">
+              <label>
+                Greeks rate (%)
                 <input
-                  type="checkbox"
-                  checked={showMaxPain}
-                  onChange={(e) => setShowMaxPain(e.target.checked)}
+                  aria-label="Greek interest rate percent"
+                  type="number"
+                  step="0.1"
+                  value={rate}
+                  onChange={(e) => setRate(+e.target.value)}
                 />
-                Max pain
               </label>
               <Dialog.Close className="oi-settings-done">Done</Dialog.Close>
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>
+      </div>
+      <div className="oi-summary">
+        {inLots ? (
+          <span>
+            OI unit <b>Trading lots</b>
+          </span>
+        ) : (
+          <span>
+            Lot size <b>{lotSize?.toLocaleString("en-IN") ?? "—"}</b>
+          </span>
+        )}
+        <span className="oi-call">
+          Call OI ({unit}) <b>{count(calls, "call")}</b>
+        </span>
+        <span className="oi-put">
+          Put OI ({unit}) <b>{count(puts, "put")}</b>
+        </span>
+        <span title="Total put OI divided by total call OI across the displayed strikes">
+          PCR · {rangeLabel} <b>{ratio?.toFixed(2) ?? "—"}</b>
+        </span>
+        <div className="oi-levels">
+          {marker != null && (
+            <span>
+              {label} ({index ? "pts" : "₹"}) <b>{money(marker)}</b>
+            </span>
+          )}
+          {spot && future && replay == null && (
+            <span title={chain.futureExpiry && dateLabel(chain.futureExpiry)}>
+              Future ({index ? "pts" : "₹"}) <b>{money(future)}</b>
+            </span>
+          )}
+          <span>
+            Synthetic future <b>{synthetic == null ? "—" : money(synthetic)}</b>
+          </span>
+          <span className="oi-atm">
+            ATM <b>{atm?.toLocaleString("en-IN") ?? "—"}</b>
+          </span>
+          <span
+            className="oi-pain"
+            title="Strike with the lowest combined expiry payout across all strikes, before premiums."
+          >
+            Max Pain <b>{pain?.toLocaleString("en-IN") ?? painStatus}</b>
+          </span>
+        </div>
       </div>
       {!refPrice && range ? (
         <div className="empty oi-empty">
@@ -601,105 +646,6 @@ function ExpiryView({
         </div>
       ) : (
         <>
-          <div className="oi-summary">
-            {inLots ? (
-              <span>
-                OI unit <b>Trading lots</b>
-              </span>
-            ) : (
-              <span>
-                Lot size <b>{lotSize?.toLocaleString("en-IN") ?? "—"}</b>
-              </span>
-            )}
-            <span className="oi-call">
-              Call OI ({unit}) <b>{count(calls, "call")}</b>
-            </span>
-            <span className="oi-put">
-              Put OI ({unit}) <b>{count(puts, "put")}</b>
-            </span>
-            <span title="Total put OI divided by total call OI across the displayed strikes">
-              PCR · {rangeLabel} <b>{ratio?.toFixed(2) ?? "—"}</b>
-            </span>
-            <div className="spacer" />
-            {marker != null && (
-              <span>
-                {label} ({index ? "pts" : "₹"}) <b>{money(marker)}</b>
-              </span>
-            )}
-            {spot && future && replay == null && (
-              <span title={chain.futureExpiry && dateLabel(chain.futureExpiry)}>
-                Future ({index ? "pts" : "₹"}) <b>{money(future)}</b>
-              </span>
-            )}
-            <span>
-              Synthetic future{" "}
-              <b>{synthetic == null ? "—" : money(synthetic)}</b>
-            </span>
-            <span className="oi-atm">
-              ATM <b>{atm?.toLocaleString("en-IN") ?? "—"}</b>
-            </span>
-            {showMaxPain && (
-              <span title="Expiry payoff minimum from current OI across all strikes. Assumes equal contract multipliers.">
-                Max pain{" "}
-                <b>
-                  {pain?.toLocaleString("en-IN") ??
-                    (range ? "Select All strikes" : "—")}
-                </b>
-              </span>
-            )}
-          </div>
-          {showGreeks && (
-            <div className="oi-status">
-              Estimated European Black–Scholes Greeks per underlying unit. Uses
-              current spot, {dateLabel(chain.date)} expiry, rate {rate}% and
-              volatility {volatility}%. Values are model estimates, not broker
-              Greeks.
-              {refPrice && (
-                <div className="oi-greeks">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Strike</th>
-                        <th>Leg</th>
-                        <th>Delta</th>
-                        <th>Gamma</th>
-                        <th>Theta/day</th>
-                        <th>Vega/1%</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selected.flatMap((s) =>
-                        (["call", "put"] as const).map((side) => {
-                          const expiryMs = new Date(
-                            chain.date + "T15:30:00+05:30",
-                          ).getTime();
-                          const g = estimateGreeks(
-                            side,
-                            refPrice,
-                            s.strike,
-                            Math.max(1, expiryMs - Date.now()) /
-                              (365 * 86400000),
-                            rate,
-                            volatility,
-                          );
-                          return (
-                            <tr key={s.strike + side}>
-                              <td>{s.strike}</td>
-                              <td>{side}</td>
-                              <td>{g?.delta.toFixed(3) ?? "—"}</td>
-                              <td>{g?.gamma.toFixed(5) ?? "—"}</td>
-                              <td>{g?.theta.toFixed(3) ?? "—"}</td>
-                              <td>{g?.vega.toFixed(3) ?? "—"}</td>
-                            </tr>
-                          );
-                        }),
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
           <div className="oi-options">
             <div role="group" aria-label="Show OI change as">
               <button
@@ -757,6 +703,7 @@ function ExpiryView({
                 selectedTime: replay,
                 onPair,
                 marker: synthetic,
+                pain,
                 atm,
                 showPCR,
                 display,
@@ -938,6 +885,16 @@ function ExpiryView({
               (replay == null ? " · OI refreshes every 30s during trading" : "")
             )}
           </div>
+          <GreeksPanel
+            rows={rows}
+            atm={atm}
+            reference={marker}
+            future={!spot}
+            rate={rate}
+            years={(expiryTime - (replay ?? now)) / (365 * 86400)}
+            open={showGreeks}
+            setOpen={setShowGreeks}
+          />
         </>
       )}
     </>
