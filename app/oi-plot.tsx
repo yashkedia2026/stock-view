@@ -111,6 +111,13 @@ export function InterestPlot({
   const bar = Math.min(24, (step - 2) * 0.39);
   const atmIndex = rows.findIndex((row) => row.strike === atm);
   const markerAt = marker != null ? markerIndex(rows, marker) : undefined;
+  const markerX = markerAt == null ? undefined : x(markerAt);
+  const showMarker =
+    markerX != null &&
+    markerX >= scroll + left &&
+    markerX <= scroll + size.width - right;
+  // Keep the title clear of the ATM label on narrow or scrolled charts.
+  const compactTitle = showMarker && markerX - scroll < left + 140;
   const painIndex = rows.findIndex((row) => row.strike === pain);
   const painX = painIndex < 0 ? undefined : x(painIndex);
   const inView =
@@ -147,7 +154,7 @@ export function InterestPlot({
   const panels: { key: keyof Leg; name: string; top: number; h: number }[] = [
     {
       key: "oi",
-      name: "Open interest (" + unit + ")",
+      name: (compactTitle ? "OI" : "Open interest") + " (" + unit + ")",
       top: 25,
       h: area * 0.48,
     },
@@ -391,7 +398,11 @@ export function InterestPlot({
                         fill="var(--bg)"
                       />
                     )}
-                    <text x={scroll + left} y={top - 10} className="oi-title">
+                    <text
+                      x={scroll + (key === "oi" && compactTitle ? 4 : left)}
+                      y={top - 10}
+                      className="oi-title"
+                    >
                       {name}
                     </text>
                     {key === "oi" && showPCR && (
@@ -432,23 +443,12 @@ export function InterestPlot({
             {pain != null && (
               <g className="oi-pain-marker" pointerEvents="none">
                 {inView ? (
-                  <>
-                    <line
-                      x1={painX}
-                      x2={painX}
-                      y1={25}
-                      y2={height - 24}
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeDasharray="8 4"
-                    />
-                    <path
-                      transform={`translate(${painX} 25)`}
-                      d="M0 -6 L6 0 0 6 -6 0 Z"
-                      stroke="var(--bg)"
-                      fill="currentColor"
-                    />
-                  </>
+                  <path
+                    transform={`translate(${painX} 25)`}
+                    d="M0 -6 L6 0 0 6 -6 0 Z"
+                    stroke="var(--bg)"
+                    fill="currentColor"
+                  />
                 ) : (
                   <text
                     x={scroll + (painLeft ? left + 4 : size.width - right - 4)}
@@ -466,19 +466,27 @@ export function InterestPlot({
                 )}
               </g>
             )}
-            {markerAt != null &&
-              x(markerAt) - scroll >= left &&
-              x(markerAt) - scroll <= size.width - right && (
+            {showMarker && (
+              <g pointerEvents="none">
+                <text
+                  x={markerX}
+                  y={15}
+                  textAnchor="middle"
+                  className="oi-atm-label"
+                >
+                  ATM
+                </text>
                 <line
-                  x1={x(markerAt)}
-                  x2={x(markerAt)}
-                  y1={23}
+                  x1={markerX}
+                  x2={markerX}
+                  y1={inView && Math.abs(painX - markerX) < 7 ? 33 : 23}
                   y2={height - 24}
                   stroke="var(--accent)"
                   strokeWidth="1.6"
                   strokeDasharray="3 4"
                 />
-              )}
+              </g>
+            )}
             {rows.map(
               (row, i) =>
                 showStrikeLabel(i) &&
