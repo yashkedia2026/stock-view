@@ -203,17 +203,35 @@ export function totals(rows: ChainRow[]) {
   };
 }
 
-/** Strike with the lowest expiry payoff from currently observed open interest. */
-export function maxPain(rows: ChainRow[]) {
-  const { calls, puts } = totals(rows);
-  if (calls == null || puts == null || !(calls + puts > 0)) return;
+/** Use every reported leg independently. A missing leg contributes no known
+ * payout, but unlike confirmed zero OI it makes the result an estimate. */
+export function maxPainSummary(rows: ChainRow[]) {
+  let puts = 0,
+    calls = 0;
+  let estimated = false;
+  const observed: ChainRow[] = [];
+  for (const row of rows) {
+    const { call, put } = row;
+    if (call.oi == null || put.oi == null) estimated = true;
+    if (call.oi == null && put.oi == null) continue;
+    observed.push(row);
+    calls += call.oi ?? 0;
+    puts += put.oi ?? 0;
+  }
+  if (!(calls + puts > 0)) return;
   // Between strikes, payout slope is ITM call OI minus ITM put OI.
   // The first nonnegative slope gives the lower strike on a flat minimum.
   let slope = -puts;
-  for (const row of [...rows].sort((a, b) => a.strike - b.strike)) {
-    slope += row.call.oi! + row.put.oi!;
-    if (slope >= 0) return row.strike;
+  for (const row of observed.sort((a, b) => a.strike - b.strike)) {
+    slope += (row.call.oi ?? 0) + (row.put.oi ?? 0);
+    if (slope >= 0) return { strike: row.strike, estimated };
   }
+}
+
+/** Strict result for callers that require complete OI. */
+export function maxPain(rows: ChainRow[]) {
+  const result = maxPainSummary(rows);
+  return result?.estimated ? undefined : result?.strike;
 }
 
 export type Greeks = {

@@ -123,39 +123,45 @@ export function useChain<T extends { ids: string }>(
   const status = usePoll(ids + "|" + expiryIds, segment, async (signal) => {
     const keys = ids.split(",").filter(Boolean);
     const all: InterestMap = {};
-    for (let i = 0; i < keys.length; i += 50) {
-      if (signal.aborted || document.hidden) return;
-      const batch = keys.slice(i, i + 50);
-      const next = await market<Snapshot>(
-        "oi-snapshot",
-        { ids: batch.join(",") },
-        signal,
-      );
-      if (signal.aborted) return;
-      Object.assign(all, next.interest);
-      setSnapshot((prev) => {
-        const interest = { ...prev.interest },
-          quotes = { ...prev.quotes };
-        for (const key of batch) {
-          delete interest[key];
-          delete quotes[key];
-        }
-        return {
-          interest: { ...interest, ...next.interest },
-          quotes: { ...quotes, ...next.quotes },
-        };
-      });
-      setHistory((prev) => record(prev, next));
-    }
-    setLoaded(ids);
-    // Reuse visible OI and request only OI for the rest. Publish atomically
-    // so Max Pain never mixes partial batches from different refreshes.
-    const visible = new Set(keys);
-    const extra = expiryIds.split(",").filter((k) => k && !visible.has(k));
-    for (let i = 0; i < extra.length; i += 50) {
-      if (signal.aborted || document.hidden) return;
-      const ids = extra.slice(i, i + 50).join(",");
-      Object.assign(all, await market<InterestMap>("oi", { ids }, signal));
+    try {
+      for (let i = 0; i < keys.length; i += 50) {
+        if (signal.aborted || document.hidden) return;
+        const batch = keys.slice(i, i + 50);
+        const next = await market<Snapshot>(
+          "oi-snapshot",
+          { ids: batch.join(",") },
+          signal,
+        );
+        if (signal.aborted) return;
+        Object.assign(all, next.interest);
+        setSnapshot((prev) => {
+          const interest = { ...prev.interest },
+            quotes = { ...prev.quotes };
+          for (const key of batch) {
+            delete interest[key];
+            delete quotes[key];
+          }
+          return {
+            interest: { ...interest, ...next.interest },
+            quotes: { ...quotes, ...next.quotes },
+          };
+        });
+        setHistory((prev) => record(prev, next));
+      }
+      setLoaded(ids);
+      // Reuse visible OI and request only OI for the rest. Publish atomically
+      // so Max Pain never mixes partial batches from different refreshes.
+      const visible = new Set(keys);
+      const extra = expiryIds.split(",").filter((k) => k && !visible.has(k));
+      for (let i = 0; i < extra.length; i += 50) {
+        if (signal.aborted || document.hidden) return;
+        const ids = extra.slice(i, i + 50).join(",");
+        Object.assign(all, await market<InterestMap>("oi", { ids }, signal));
+      }
+    } catch (error) {
+      // A failed batch still leaves usable OI from this refresh.
+      if (!signal.aborted) setExpiryInterest(all);
+      throw error;
     }
     if (!signal.aborted) setExpiryInterest(all);
   });

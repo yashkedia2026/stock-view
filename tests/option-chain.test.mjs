@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   chainRows,
   maxPain,
+  maxPainSummary,
   estimateGreeks,
   impliedGreeks,
   minuteAt,
@@ -44,6 +45,36 @@ test("max pain includes outer strikes and rejects incomplete chains", () => {
   assert.equal(maxPain(rows(120)), undefined);
   delete interest.P150;
   assert.equal(maxPain(rows()), undefined);
+});
+
+test("estimated Max Pain uses reported legs and updates as missing OI arrives", () => {
+  const rows = [
+    { strike: 90, call: {}, put: { oi: 0 } },
+    { strike: 100, call: { oi: 2 }, put: { oi: 2 } },
+    { strike: 110, call: {}, put: { oi: 20 } },
+  ];
+  assert.deepEqual(maxPainSummary(rows), { strike: 110, estimated: true });
+  // The recovered call changes the minimum while another leg is still missing.
+  rows[0].call.oi = 21;
+  assert.deepEqual(maxPainSummary(rows), { strike: 100, estimated: true });
+  rows[2].call.oi = 0;
+  assert.deepEqual(maxPainSummary(rows), { strike: 100, estimated: false });
+});
+
+test("a missing strike marks the full expiry estimate, and no OI gives no marker", () => {
+  const missing = { strike: 100, call: {}, put: {} };
+  assert.equal(maxPainSummary([missing]), undefined);
+  assert.equal(
+    maxPainSummary([missing, { strike: 110, call: { oi: 0 }, put: { oi: 0 } }]),
+    undefined,
+  );
+  assert.deepEqual(
+    maxPainSummary([
+      missing,
+      { strike: 110, call: { oi: 8 }, put: { oi: 10 } },
+    ]),
+    { strike: 110, estimated: true },
+  );
 });
 
 test("max pain chooses the lower of tied strikes and ignores empty expiries", () => {

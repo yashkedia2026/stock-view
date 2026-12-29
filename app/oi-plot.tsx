@@ -37,6 +37,7 @@ export function InterestPlot({
   windowLabel,
   marker,
   pain,
+  painLabel,
   atm,
   showPCR,
   loading,
@@ -53,6 +54,7 @@ export function InterestPlot({
   windowLabel: string;
   marker?: number;
   pain?: number;
+  painLabel: string;
   atm?: number;
   showPCR: boolean;
   loading: boolean;
@@ -192,7 +194,7 @@ export function InterestPlot({
           role="slider"
           aria-label="Inspect strike"
           aria-description={
-            pain == null ? undefined : "Max Pain " + exact(pain)
+            pain == null ? undefined : painLabel + " " + exact(pain)
           }
           aria-valuemin={rows[0].strike}
           aria-valuemax={rows.at(-1)!.strike}
@@ -457,7 +459,8 @@ export function InterestPlot({
                     strokeWidth="4"
                     paintOrder="stroke"
                   >
-                    {painLeft ? "← " : ""}Max Pain {exact(pain)}
+                    {painLeft ? "← " : ""}
+                    {painLabel} {exact(pain)}
                     {painLeft ? "" : " →"}
                   </text>
                 )}
@@ -511,7 +514,7 @@ export function InterestPlot({
             <header>
               <b>
                 {exact(current.strike)} {current.strike === atm ? "· ATM" : ""}
-                {current.strike === pain && " · Max Pain"}
+                {current.strike === pain && " · " + painLabel}
               </b>
               {pinned ? (
                 <button

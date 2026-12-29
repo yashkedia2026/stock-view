@@ -14,7 +14,7 @@ import {
 } from "../lib/market";
 import {
   chainRows,
-  maxPain,
+  maxPainSummary,
   minuteAt,
   type Snapshot,
   totals,
@@ -364,28 +364,21 @@ function ExpiryView({
     replay,
   );
   const { calls, puts, ratio } = totals(rows);
-  const pain =
-    replay == null && feed.failed
-      ? undefined
-      : maxPain(
-          chainRows(
-            strikes,
-            { interest: feed.expiryInterest ?? {}, quotes: {} },
-            feed.history,
-            baseline,
-            replay,
-          ),
-        );
-  const painStatus =
-    replay != null
-      ? feed.remaining && !feed.historyError
-        ? "Loading…"
-        : "Incomplete OI"
-      : feed.failed
-        ? "Unavailable"
-        : !feed.expiryInterest
-          ? "Loading…"
-          : "Incomplete OI";
+  const result = maxPainSummary(
+    chainRows(
+      strikes,
+      { interest: feed.expiryInterest ?? {}, quotes: {} },
+      feed.history,
+      baseline,
+      replay,
+    ),
+  );
+  const pain = result?.strike;
+  const painLabel = result?.estimated ? "Estimated Max Pain" : "Max Pain";
+  const painLoading =
+    replay == null
+      ? !feed.expiryInterest && !feed.failed
+      : feed.remaining > 0 && !feed.historyError;
   const index = active.kind === "INDEX" || !!chain.indexDerivative;
   const lotSize = validLot(chain.lotSize) ? chain.lotSize : undefined;
   const fixedUnit = inLots ? "Lots" : !lotSize ? "Qty" : undefined;
@@ -629,9 +622,13 @@ function ExpiryView({
           </span>
           <span
             className="oi-pain"
-            title="Strike with the lowest combined expiry payout across all strikes, before premiums."
+            title="Strike with the lowest combined expiry payout based on available open interest, before premiums."
           >
-            Max Pain <b>{pain?.toLocaleString("en-IN") ?? painStatus}</b>
+            {painLabel}{" "}
+            <b>
+              {pain?.toLocaleString("en-IN") ??
+                (painLoading ? "Loading…" : "—")}
+            </b>
           </span>
         </div>
       </div>
@@ -704,6 +701,7 @@ function ExpiryView({
                 onPair,
                 marker: synthetic,
                 pain,
+                painLabel,
                 atm,
                 showPCR,
                 display,
